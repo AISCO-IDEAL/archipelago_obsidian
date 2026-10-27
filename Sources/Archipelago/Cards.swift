@@ -28,7 +28,7 @@ struct IslandView: View {
             .clipShape(shape)
             .overlay(shape.stroke(Hue.hairline, lineWidth: 1))
             .shadow(color: .black.opacity(store.islandDrag?.id == section.id ? 0.16 : 0.06), radius: 8 * z, y: 2 * z)
-            .overlay { if store.selection.contains(section.id) { shape.stroke(Color.accentColor, lineWidth: 2) } }
+            .overlay { if store.selection.contains(section.id) || store.linkTarget == section.id { shape.stroke(Color.accentColor, lineWidth: 2) } }
             .contentShape(shape)
             .offset(x: rect.minX * z, y: rect.minY * z)
             .onTapGesture { store.select(section.id) }
@@ -205,7 +205,7 @@ struct CardView: View {
         })
         .contextMenu { menu }
         .overlay { if let para, isBlock { ResizeHandles(store: store, p: para) } }
-        .overlay(alignment: .trailing) { if para != nil { port } }
+        .overlay(alignment: .trailing) { port }
         .zIndex(dragging ? 1 : 0)
         .offset(x: frame.minX * z, y: frame.minY * z)
     }
@@ -239,6 +239,10 @@ struct CardView: View {
                 store.linkDrag = (id, w)
                 let hit = store.card(at: w)
                 store.linkTarget = hit == id || store.paragraph(hit ?? id) == nil ? nil : hit
+                // A note can also point at a whole island.
+                if para == nil, store.linkTarget == nil {
+                    store.linkTarget = store.doc.sections.last { store.islandRect($0).contains(w) }?.id
+                }
             }.onEnded { v in
                 if hypot(v.translation.width, v.translation.height) <= 3 {
                     store.linkingFrom = active ? nil : id
@@ -249,7 +253,8 @@ struct CardView: View {
                 store.linkDrag = nil
                 store.linkTarget = nil
             })
-            .help("Drag onto another card, or click then click a card: that card depends on this one")
+            .help(para == nil ? "Drag onto a section, claim or figure, or click then click one: this note points at it"
+                              : "Drag onto another card, or click then click a card: that card depends on this one")
     }
 
     @ViewBuilder private var menu: some View {
@@ -280,6 +285,22 @@ struct CardView: View {
             Menu(para.isBlock ? "Place in Section…" : "Move to Section") {
                 ForEach(store.doc.sections) { s in Button(s.title) { store.move(id, toSection: s.id) } }
             }
+        }
+        if para == nil, let note = store.doc.unplaced.first(where: { $0.id == id }) {
+            Menu("Link to…") {
+                ForEach(store.doc.sections) { s in
+                    Section(s.title) {
+                        Button("Section: \(s.title)") { store.addLink(from: id, to: s.id) }
+                        ForEach(s.paragraphs.filter { !$0.cid.isEmpty }) { q in
+                            Button(String((q.claim.isEmpty ? q.cid : q.claim).prefix(60))) { store.addLink(from: id, to: q.id) }
+                        }
+                    }
+                }
+            }
+            if !note.to.isEmpty {
+                Button("Remove link to \(note.to)") { store.removeNoteLink(id) }
+            }
+            Divider()
         }
         Button("Edit Claim") { store.editing = id }
         Button("Delete", role: .destructive) { store.delete(id) }

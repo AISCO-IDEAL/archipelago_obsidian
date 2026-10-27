@@ -40,7 +40,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/$APP_NAME"
 cp "$ICNS" "$APP/Contents/Resources/$APP_NAME.icns"
-cp Samples/example.md "$APP/Contents/Resources/example.md"
+cp Samples/example.apg "$APP/Contents/Resources/example.apg"
 cp -R Samples/figures "$APP/Contents/Resources/figures"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
@@ -63,12 +63,12 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
     <key>CFBundleDocumentTypes</key>
     <array><dict>
-        <key>CFBundleTypeName</key><string>Markdown Paper</string>
+        <key>CFBundleTypeName</key><string>$APP_NAME document</string>
         <key>CFBundleTypeRole</key><string>Editor</string>
-        <!-- Alternate: listed under Open With, never claims .md as the default app. -->
-        <key>LSHandlerRank</key><string>Alternate</string>
+        <!-- Only .apg: plain .md files keep whatever app they had and open here only via Cmd+O. -->
+        <key>LSHandlerRank</key><string>Owner</string>
         <key>LSItemContentTypes</key>
-        <array><string>net.daringfireball.markdown</string><string>public.plain-text</string></array>
+        <array><string>$BUNDLE_ID.doc</string></array>
     </dict></array>
     <key>UTImportedTypeDeclarations</key>
     <array><dict>
@@ -80,6 +80,13 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     </dict></array>
     <key>UTExportedTypeDeclarations</key>
     <array><dict>
+        <!-- A .apg file is Markdown inside, so Quick Look and text editors can still read it. -->
+        <key>UTTypeIdentifier</key><string>$BUNDLE_ID.doc</string>
+        <key>UTTypeDescription</key><string>$APP_NAME document</string>
+        <key>UTTypeConformsTo</key><array><string>net.daringfireball.markdown</string><string>public.plain-text</string></array>
+        <key>UTTypeTagSpecification</key>
+        <dict><key>public.filename-extension</key><array><string>apg</string></array></dict>
+    </dict><dict>
         <key>UTTypeIdentifier</key><string>$BUNDLE_ID.template</string>
         <key>UTTypeDescription</key><string>$APP_NAME map template</string>
         <key>UTTypeConformsTo</key><array><string>public.data</string></array>

@@ -8,7 +8,7 @@ struct ArchipelagoApp: App {
     @StateVar private var store = Store()
 
     init() {
-        // `<app> --roundtrip file.md`: check lossless parse/serialize, then exit.
+        // `<app> --roundtrip file.apg`: check lossless parse/serialize, then exit.
         let args = CommandLine.arguments
         if let i = args.firstIndex(of: "--roundtrip"), i + 1 < args.count {
             let path = args[i + 1]
@@ -20,6 +20,27 @@ struct ArchipelagoApp: App {
                 print("roundtrip MISMATCH at line \(k + 1):\n< \(k < a.count ? a[k] : "<eof>")\n> \(k < b.count ? b[k] : "<eof>")")
             } else { print("roundtrip OK") }
             exit(out == text ? 0 : 1)
+        }
+        // `<app> --check file.apg`: print problems worth fixing, exit 1 if there are any.
+        if let i = args.firstIndex(of: "--check"), i + 1 < args.count {
+            guard let text = try? String(contentsOfFile: args[i + 1], encoding: .utf8) else { print("cannot read"); exit(2) }
+            let problems = Markdown.check(text)
+            for p in problems { print(p) }
+            print(problems.isEmpty ? "check OK" : "\(problems.count) problem(s)")
+            exit(problems.isEmpty ? 0 : 1)
+        }
+        // `<app> --upgrade file.apg`: load and save in place as the app does (repair, ids, current format).
+        if let i = args.firstIndex(of: "--upgrade"), i + 1 < args.count {
+            let path = args[i + 1]
+            guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { print("cannot read"); exit(2) }
+            var d = Markdown.parse(text)
+            for r in Markdown.repair(&d) { print("repaired " + r) }
+            d.assignIDs()
+            let out = Markdown.serialize(d)
+            if out == text { print("already current"); exit(0) }
+            do { try out.write(toFile: path, atomically: true, encoding: .utf8) } catch { print("cannot write"); exit(2) }
+            print("upgraded \(path)")
+            exit(0)
         }
         NSApplication.shared.setActivationPolicy(.regular)
     }
@@ -79,7 +100,7 @@ struct ArchipelagoApp: App {
 /// (set by `APP_NAME` in make-app.sh), with this fallback for a bare `swift run`.
 let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Archipelago"
 
-/// Receives files opened from Finder ("Open With", drag onto the Dock icon, `open -a Archipelago f.md`).
+/// Receives files opened from Finder ("Open With", drag onto the Dock icon, `open -a Archipelago f.apg`).
 /// Before the window exists they are queued in `pending`, afterwards they go straight to the store.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -97,6 +118,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 extension UTType {
     static let markdownFile = UTType(filenameExtension: "md") ?? .plainText
+    /// The app's own `.apg` file (Markdown inside). Same identifier as `$BUNDLE_ID.doc` in make-app.sh.
+    static let archipelagoDoc = UTType(exportedAs: "ch.taebersold.archipelago.doc")
 }
 
 /// The CLT toolchain ships no SwiftUIMacros plugin, so `@State` (now a macro in

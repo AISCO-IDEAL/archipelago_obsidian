@@ -45,7 +45,7 @@ struct ContentView: View {
                 if !store.status.isEmpty { Text(store.status).font(.caption).foregroundStyle(.secondary) }
             }
         }
-        .fileImporter(isPresented: $store.showImporter, allowedContentTypes: [.markdownFile, .plainText]) { r in
+        .fileImporter(isPresented: $store.showImporter, allowedContentTypes: [.archipelagoDoc, .markdownFile, .plainText]) { r in
             if case .success(let u) = r { store.open(u) }
         }
         .onChange(of: store.doc) { store.docChanged() }

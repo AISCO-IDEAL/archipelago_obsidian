@@ -31,6 +31,8 @@ struct LinkKey: Hashable { let src: UUID, dst: UUID }
 struct Link: Identifiable {
     var id: LinkKey { key }
     let key: LinkKey, color: Color, backwards: Bool
+    /// From an unplaced note to what it points at (`to=`), drawn thinner.
+    var note = false
 }
 
 /// Bezier control points of the noodle from card `a` to card `b`: leave toward the
@@ -216,7 +218,11 @@ struct MapView: View {
                 if e.type == .leftMouseDown {
                     store.selectedLink = hit
                     if hit != nil { store.linkingFrom = nil; return nil }
-                    if store.linkingFrom != nil { store.linkingFrom = nil; store.linkPointer = nil; return nil }
+                    if let f = store.linkingFrom {
+                        // A note in link mode can point at a whole island.
+                        if let s = store.doc.sections.last(where: { store.islandRect($0).contains(w) }) { store.addLink(from: f, to: s.id) }
+                        store.linkingFrom = nil; store.linkPointer = nil; return nil
+                    }
                     let onIsland = store.doc.sections.contains { store.islandRect($0).contains(w) }
                     if !onIsland, !e.modifierFlags.contains(.shift) { store.selection = [] }
                     return e
@@ -256,7 +262,10 @@ struct Noodles: View {
 
     var body: some View {
         let links = store.links()
-        let hovered = store.hovered, sel = store.selectedLink, fr = frames, zoom = store.zoom
+        // Link ends resolved up front (an island for a note linked to a section).
+        var ends = frames
+        for l in links where ends[l.key.dst] == nil { ends[l.key.dst] = store.endFrame(l.key.dst, frames) }
+        let hovered = store.hovered, sel = store.selectedLink, fr = ends, zoom = store.zoom
         var rubber: (UUID, CGPoint)? = store.linkDrag.map { ($0.from, $0.to) }
         if rubber == nil, let f = store.linkingFrom, let p = store.linkPointer { rubber = (f, p) }
         let t = CGAffineTransform(translationX: store.pan.x, y: store.pan.y).scaledBy(x: zoom, y: zoom)
@@ -271,7 +280,7 @@ struct Noodles: View {
                 path.addCurve(to: c[3], control1: c[1], control2: c[2])
                 let selected = sel == l.key
                 let lit = selected || hovered == nil || hovered == l.key.src || hovered == l.key.dst
-                let w: CGFloat = (selected ? 5 : hovered != nil && lit ? 4 : 3) * k
+                let w: CGFloat = (selected ? 5 : hovered != nil && lit ? 4 : 3) * k * (l.note ? 0.5 : 1)
                 let color = l.color.opacity(lit ? (hovered == nil && !selected ? 0.7 : 0.95) : 0.15)
                 let dash: [CGFloat] = l.backwards ? [9 * k, 9 * k] : []
                 if selected {
@@ -372,5 +381,6 @@ struct TemplateStrip: View {
 }
 
 extension UTType {
-    static let zoomTemplate = UTType(exportedAs: "ch.ethz.taebersold.zoom.template")
+    /// Same identifier as `$BUNDLE_ID.template` in make-app.sh.
+    static let zoomTemplate = UTType(exportedAs: "ch.taebersold.archipelago.template")
 }

@@ -1,18 +1,10 @@
 ---
 title: Differentiable Signed Distance Programs for Constraint-Aware Shape Optimization
 thesis: Writing CAD models as differentiable signed distance programs lets gradient-based optimizers satisfy hard geometric constraints without remeshing.
-unplaced:
-  - id: u1
-    text: A user study with designers could test the editability claim.
-    x: 420
-    y: 1180
-  - id: u2
-    text: Compare against level-set topology optimization on the bracket.
-    x: 700
-    y: 1140
 ---
+<!-- archipelago v1: `# ` heading = section, island = its map position (id=s*). claim = one-line summary card of the paragraph below it (id=c*), needs = ids it depends on, pos/w = floating figure/table/equation card on the map, `## ` = claim group. Notes at the end = loose notes on the map, not in the paper (id=u*), to = section or claim a note points at. -->
 # Introduction
-<!-- island: x=40 y=60 -->
+<!-- island: id=s1 x=40 y=60 -->
 <!-- synopsis: Shape optimization stalls on remeshing and constraint handling; SDF programs remove both obstacles. -->
 ## The gap
 
@@ -33,7 +25,7 @@ Our projection layer restores feasibility after every optimizer step, and on thr
 <!-- claim: Geometry becomes a tensor expression rather than a file. | id=c5 -->
 
 # Related Work
-<!-- island: x=640 y=60 -->
+<!-- island: id=s2 x=640 y=60 -->
 <!-- synopsis: Prior work splits into implicit neural shapes, parametric CAD, and constrained learning; none combines all three. -->
 <!-- claim: Neural implicit shapes are expressive but lack editable parameters. | id=c6 -->
 Learned implicit representations reconstruct complex shapes from sparse data with remarkable fidelity. Their parameters, however, are network weights with no engineering meaning.
@@ -48,7 +40,7 @@ Recent work on differentiable rasterization of CAD sketches recovers gradients, 
 Projection and penalty methods from constrained learning enforce feasibility on network outputs. They typically assume closed-form constraint functions and ignore the cost of evaluating geometric queries.
 
 # Background
-<!-- island: x=1240 y=620 -->
+<!-- island: id=s3 x=1240 y=620 -->
 <!-- synopsis: Signed distance functions, smooth Booleans, and the eikonal property we rely on. -->
 <!-- claim: A signed distance function encodes a solid as the zero sublevel set of a scalar field. | id=c10 -->
 A signed distance function maps every point in space to its distance from the surface, negative inside and positive outside. Solids are recovered as the region where the function is non-positive.
@@ -66,7 +58,7 @@ Classical results bound this deviation in terms of the blend radius, which lets 
 Point containment, clearance, and offset queries all cost one field evaluation per point.
 
 # Method
-<!-- island: x=640 y=620 -->
+<!-- island: id=s4 x=640 y=620 -->
 <!-- synopsis: A projection layer maps any parameter update back onto the feasible set in one step. -->
 <!-- claim: Constraints are expressed as integrals of the signed distance field. | id=c15 needs=c10 -->
 Containment, clearance, and minimum wall thickness can all be written as integrals of a penalty on the signed distance field over a sampling domain.
@@ -85,7 +77,7 @@ Because the layer operates on parameters rather than on the optimizer state, it 
 <!-- claim: Constraint weights are adapted from the projection residual, not hand-tuned. | id=c19 -->
 
 # Experiments
-<!-- island: x=40 y=620 -->
+<!-- island: id=s5 x=40 y=620 -->
 <!-- synopsis: Three design problems, two baselines, feasibility and objective reported separately. -->
 <!-- claim: We evaluate on a bracket, a battery pack, and a blended wing body. | id=c24 -->
 The three problems differ in size and in the kind of constraint that dominates:
@@ -113,7 +105,7 @@ Doubling the sparse grid resolution halved the residual constraint violation, wh
 <!-- claim: The blended wing body shows the method scales to hundreds of parameters. | id=c25 -->
 
 # Discussion
-<!-- island: x=1240 y=60 -->
+<!-- island: id=s6 x=1240 y=60 -->
 <!-- synopsis: What the results do and do not show, and where the approach breaks. -->
 <!-- claim: The method assumes the feasible set is locally well conditioned. | id=c26 -->
 When constraints are nearly degenerate, the Jacobian used by the projection becomes ill conditioned and the single step can overshoot. Damping the step restores stability at a modest cost in iterations.
@@ -127,3 +119,7 @@ We showed that signed distance programs expose exactly the derivatives a project
 <!-- claim: Next steps are adaptive sampling and export to boundary representations. | id=c29 -->
 
 Paragraphs without a claim still show up, as "(no claim)" cards.
+
+<!-- notes: loose notes on the map, not part of the paper -->
+- A user study with designers could test the editability claim. <!-- id=u1 pos=420,1180 -->
+- Compare against level-set topology optimization on the bracket. <!-- id=u2 to=c24 pos=700,1140 -->

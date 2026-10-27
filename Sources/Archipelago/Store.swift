@@ -31,6 +31,8 @@ final class Store {
     var url: URL?
     /// A New Document that has no file yet. Its first autosave (or Cmd+S) asks where to save it.
     var isUntitled = false
+    /// Opened from a file that is not `.apg` (say a `.md`). Saving asks for a new `.apg` instead of overwriting it.
+    var isImport = false
     @ObservationIgnored private var askedToSave = false
     var level: Level = .map
     var showImporter = false
@@ -143,9 +145,13 @@ final class Store {
             defer { suppressUndo = false }
             undoStack = []
             redoStack = []
-            doc = Markdown.parse(text)
+            var d = Markdown.parse(text)
+            _ = Markdown.repair(&d)
+            doc = d
             self.url = url
             isUntitled = false
+            isImport = url.pathExtension.lowercased() != "apg"
+            askedToSave = false
             images = [:]
             status = ""
             assignIDs()
@@ -187,6 +193,7 @@ final class Store {
                                              origSynopsis: "", origIsland: nil, headerLines: ["# Untitled"], paragraphs: [])])
         url = nil
         isUntitled = true
+        isImport = false
         askedToSave = false
         lastSaved = ""
         images = [:]
@@ -197,7 +204,7 @@ final class Store {
     }
 
     func docChanged() {
-        guard url != nil || (isUntitled && !askedToSave) else { return }
+        guard (url != nil && !isImport) || ((isUntitled || isImport) && !askedToSave) else { return }
         saveTask?.cancel()
         saveTask = Task {
             try? await Task.sleep(for: .milliseconds(700))
@@ -206,17 +213,20 @@ final class Store {
         }
     }
 
-    /// Write the file. An untitled document asks for a location first: on its first autosave,
-    /// and on every Cmd+S until it has one.
+    /// Write the file. An untitled or imported (`.md`) document asks for a `.apg` location first:
+    /// on its first autosave, and on every Cmd+S until it has one.
     func save() {
-        if url == nil, isUntitled {
+        if isUntitled || isImport {
             askedToSave = true
             let panel = NSSavePanel()
-            panel.allowedContentTypes = [.markdownFile]
-            panel.nameFieldStringValue = "Untitled.md"
+            panel.allowedContentTypes = [.archipelagoDoc]
+            panel.nameFieldStringValue = (url?.deletingPathExtension().lastPathComponent ?? "Untitled") + ".apg"
+            if let dir = url?.deletingLastPathComponent() { panel.directoryURL = dir }
             guard panel.runModal() == .OK, let u = panel.url else { return }
             url = u
             isUntitled = false
+            isImport = false
+            lastSaved = ""   // the new file is empty, so write even an unchanged import
             noteRecent(u)
         }
         guard let url else { return }
@@ -244,25 +254,7 @@ final class Store {
 
     // MARK: Ids and layout
 
-    /// Give every claim, block and idea an id: `c`/`u` plus the smallest unused integer.
-    func assignIDs() {
-        var used = Set(doc.sections.flatMap { $0.paragraphs.map(\.cid) } + doc.unplaced.map(\.cid))
-        func next(_ prefix: String) -> String {
-            var n = 1
-            while used.contains(prefix + "\(n)") { n += 1 }
-            used.insert(prefix + "\(n)")
-            return prefix + "\(n)"
-        }
-        for si in doc.sections.indices {
-            for pi in doc.sections[si].paragraphs.indices {
-                let p = doc.sections[si].paragraphs[pi]
-                if p.cid.isEmpty, p.origClaimLine != nil || !p.claim.isEmpty || p.isBlock {
-                    doc.sections[si].paragraphs[pi].cid = next("c")
-                }
-            }
-        }
-        for i in doc.unplaced.indices where doc.unplaced[i].cid.isEmpty { doc.unplaced[i].cid = next("u") }
-    }
+    func assignIDs() { doc.assignIDs() }
 
     /// Islands without a position go in a row; blocks without one go below their island.
     func autoLayout() {
@@ -507,6 +499,7 @@ final class Store {
                 let p = doc.sections[si].paragraphs.remove(at: pi)
                 doc.unplaced.append(Idea(id: p.id, cid: p.cid, text: p.claim, pos: f.origin))
                 doc.sections[si].normalizeGroups()
+                dropRefs([p.cid])
             } else {
                 status = "Claims with prose stay on an island"
             }
@@ -780,7 +773,7 @@ final class Store {
         guard !selection.isEmpty else { return }
         act {
             var gone = Set<String>()
-            for s in doc.sections where selection.contains(s.id) { gone.formUnion(s.paragraphs.map(\.cid)) }
+            for s in doc.sections where selection.contains(s.id) { gone.formUnion(s.paragraphs.map(\.cid) + [s.sid]) }
             doc.sections.removeAll { selection.contains($0.id) }
             for si in doc.sections.indices {
                 for p in doc.sections[si].paragraphs where selection.contains(p.id) { gone.insert(p.cid) }
@@ -788,14 +781,20 @@ final class Store {
                 doc.sections[si].normalizeGroups()
             }
             doc.unplaced.removeAll { selection.contains($0.id) }
-            gone.remove("")
-            for si in doc.sections.indices {
-                for pi in doc.sections[si].paragraphs.indices where doc.sections[si].paragraphs[pi].needs.contains(where: gone.contains) {
-                    doc.sections[si].paragraphs[pi].needs.removeAll { gone.contains($0) }
-                }
-            }
+            dropRefs(gone)
         }
         selection = []
+    }
+
+    /// Remove `needs` and note links that point at ids that are gone.
+    private func dropRefs(_ gone: Set<String>) {
+        let gone = gone.subtracting([""])
+        for si in doc.sections.indices {
+            for pi in doc.sections[si].paragraphs.indices where doc.sections[si].paragraphs[pi].needs.contains(where: gone.contains) {
+                doc.sections[si].paragraphs[pi].needs.removeAll { gone.contains($0) }
+            }
+        }
+        for i in doc.unplaced.indices where gone.contains(doc.unplaced[i].to) { doc.unplaced[i].to = "" }
     }
 
     /// Islands, blocks and ideas in the selection move; claims move only with their island.
@@ -815,8 +814,17 @@ final class Store {
         }
     }
 
-    /// `to` now needs `from`. A new block follows the first claim linked to it into its section.
+    /// `to` now needs `from`. A new block follows the first placed claim or block linked to it into
+    /// its section. From a note, `to` is the claim, block or section (island) the note points at.
     func addLink(from: UUID, to: UUID) {
+        if let ni = doc.unplaced.firstIndex(where: { $0.id == from }) {
+            act {
+                assignIDs()
+                let target = paragraph(to)?.cid ?? doc.sections.first { $0.id == to }?.sid ?? ""
+                if !target.isEmpty { doc.unplaced[ni].to = target }
+            }
+            return
+        }
         act {
             assignIDs()
             guard from != to, let (fs, fp) = locate(from), let (ts, tp) = locate(to) else { return }
@@ -825,9 +833,15 @@ final class Store {
                 doc.sections[ts].paragraphs[tp].needs.append(src.cid)
             }
             let dst = doc.sections[ts].paragraphs[tp]
-            if src.autoPlace, !dst.isBlock { move(from, toSection: doc.sections[ts].id) }
-            if dst.autoPlace, !src.isBlock { move(to, toSection: doc.sections[fs].id) }
+            // A block still waiting for its first link has no section of its own to share.
+            if src.autoPlace, !dst.autoPlace { move(from, toSection: doc.sections[ts].id) }
+            if dst.autoPlace, !src.autoPlace { move(to, toSection: doc.sections[fs].id) }
         }
+    }
+
+    func removeNoteLink(_ id: UUID) {
+        guard let i = doc.unplaced.firstIndex(where: { $0.id == id }) else { return }
+        act { doc.unplaced[i].to = "" }
     }
 
     func removeLink(_ cid: String, from id: UUID) {
@@ -836,8 +850,7 @@ final class Store {
     }
 
     func removeLink(_ k: LinkKey) {
-        guard let src = paragraph(k.src) else { return }
-        removeLink(src.cid, from: k.dst)
+        if let src = paragraph(k.src) { removeLink(src.cid, from: k.dst) } else { removeNoteLink(k.src) }
         selectedLink = nil
     }
 
@@ -860,7 +873,18 @@ final class Store {
                 }
             }
         }
+        // Note links run from the note to its claim, block or island, in a thin neutral line.
+        let sections = Dictionary(doc.sections.map { ($0.sid, $0.id) }, uniquingKeysWith: { a, _ in a })
+        for n in doc.unplaced where !n.to.isEmpty {
+            guard let dst = byCid[n.to]?.id ?? sections[n.to] else { continue }
+            r.append(Link(key: LinkKey(src: n.id, dst: dst), color: .gray, backwards: false, note: true))
+        }
         return r
+    }
+
+    /// World frame of a link end: a card, block or note, or a whole island (a note linked to a section).
+    func endFrame(_ id: UUID, _ fr: [UUID: CGRect]) -> CGRect? {
+        fr[id] ?? doc.sections.first { $0.id == id }.map(islandRect)
     }
 
     /// The card (or its port) under a world point.
@@ -873,7 +897,7 @@ final class Store {
         let fr = frames(), tol = 8 / zoom
         var best: (LinkKey, CGFloat)?
         for l in links() {
-            guard let a = fr[l.key.src], let b = fr[l.key.dst] else { continue }
+            guard let a = endFrame(l.key.src, fr), let b = endFrame(l.key.dst, fr) else { continue }
             let c = noodleControls(a, b, gap: 6 / zoom)
             var prev = c[0]
             for i in 1...40 {

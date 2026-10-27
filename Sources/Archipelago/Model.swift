@@ -76,6 +76,9 @@ struct DocSection: Identifiable, Equatable {
     /// Heading line, synopsis/island comments and blank lines before the first paragraph.
     var headerLines: [String]
     var paragraphs: [Paragraph]
+    /// Stable id (`s3`), stored in the island comment. Notes link to it.
+    var sid = ""
+    var origSid = ""
 }
 
 extension DocSection {
@@ -122,6 +125,8 @@ struct Idea: Identifiable, Equatable {
     var cid: String
     var text: String
     var pos: CGPoint
+    /// Optional link to a section (`s3`) or claim/block (`c40`) id, "" = floats free.
+    var to = ""
 }
 
 struct PaperDoc: Equatable {
@@ -133,8 +138,11 @@ struct PaperDoc: Equatable {
     var origUnplaced: [Idea] = []
     /// Front matter lines including both `---` delimiters, nil if absent.
     var frontLines: [String]? = nil
-    /// Line range of the `unplaced:` block inside frontLines.
+    /// Line range of an old-format `unplaced:` block inside frontLines. The writer drops it and
+    /// writes the notes at the end instead.
     var unplacedRange: Range<Int>? = nil
+    /// The trailing notes block as read (marker line to end of file), nil if absent.
+    var notesLines: [String]? = nil
     /// Anything between the front matter and the first `# ` heading.
     var preamble: [String] = []
     var sections: [DocSection] = []
@@ -175,14 +183,21 @@ enum Markdown {
         return CGPoint(x: x, y: y)
     }
 
+    static let metaKeys: Set<String> = ["id", "needs", "pos", "w"]
+
     /// Split `text | id=c3 needs=c1,c2 pos=10,20` into text and metadata.
     static func claimMeta(_ s: String) -> Paragraph.Meta {
+        // The leading space lets an empty claim (`| id=c3`) find its bar too.
+        let s = " " + s
         guard let bar = s.range(of: " | ", options: .backwards),
               let kv = tokens(String(s[bar.upperBound...])),
-              Set(kv.keys).isSubset(of: ["id", "needs", "pos", "w"]) else { return .init(claim: s) }
-        return .init(claim: trimmed(String(s[..<bar.lowerBound])), cid: kv["id"] ?? "",
-                     needs: (kv["needs"] ?? "").split(separator: ",").map(String.init), pos: point(kv["pos"]),
-                     w: kv["w"].flatMap(Double.init).map { CGFloat($0) })
+              Set(kv.keys).isSubset(of: metaKeys) else { return .init(claim: trimmed(s)) }
+        return meta(trimmed(String(s[..<bar.lowerBound])), kv)
+    }
+
+    static func meta(_ claim: String, _ kv: [String: String]) -> Paragraph.Meta {
+        .init(claim: claim, cid: kv["id"] ?? "", needs: (kv["needs"] ?? "").split(separator: ",").map(String.init),
+              pos: point(kv["pos"]), w: kv["w"].flatMap(Double.init).map { CGFloat($0) })
     }
 
     static func claimLine(_ m: Paragraph.Meta) -> String {
@@ -191,7 +206,71 @@ enum Markdown {
         if !m.needs.isEmpty { meta.append("needs=" + m.needs.joined(separator: ",")) }
         if let p = m.pos { meta.append("pos=\(Int(p.x.rounded())),\(Int(p.y.rounded()))") }
         if let w = m.w { meta.append("w=\(Int(w.rounded()))") }
-        return "<!-- claim: \(oneLine(m.claim))" + (meta.isEmpty ? "" : " | " + meta.joined(separator: " ")) + " -->"
+        let parts = (m.claim.isEmpty ? [] : [oneLine(m.claim)]) + (meta.isEmpty ? [] : ["|"] + meta)
+        return "<!-- claim:" + parts.map { " " + $0 }.joined() + " -->"
+    }
+
+    /// The `k=v` pairs of one metadata segment of a claim comment (metaKeys only, in order), or nil.
+    static func metaPairs(_ seg: String) -> [(String, String)]? {
+        var r: [(String, String)] = []
+        for t in trimmed(seg).split(separator: " ") {
+            guard let eq = t.firstIndex(of: "="), eq != t.startIndex, metaKeys.contains(String(t[..<eq])) else { return nil }
+            r.append((String(t[..<eq]), String(t[t.index(after: eq)...])))
+        }
+        return r.isEmpty ? nil : r
+    }
+
+    /// A claim comment's text and its trailing metadata segments (normally one).
+    static func claimParts(_ c: String) -> (text: String, groups: [[(String, String)]]) {
+        var segs = c.components(separatedBy: "|"), groups: [[(String, String)]] = []
+        while segs.count > 1, let m = metaPairs(segs.last!) {
+            groups.insert(m, at: 0)
+            segs.removeLast()
+        }
+        return (trimmed(segs.joined(separator: "|")), groups)
+    }
+
+    // MARK: Format line and notes
+
+    /// Written right after the front matter so a reader (or an LLM) learns the comment syntax. Never parsed.
+    static let formatLine = "<!-- archipelago v1: `# ` heading = section, island = its map position (id=s*). "
+        + "claim = one-line summary card of the paragraph below it (id=c*), needs = ids it depends on, "
+        + "pos/w = floating figure/table/equation card on the map, `## ` = claim group. "
+        + "Notes at the end = loose notes on the map, not in the paper (id=u*), to = section or claim a note points at. -->"
+    static func isFormatLine(_ l: String) -> Bool { trimmed(l).hasPrefix("<!-- archipelago v") }
+
+    /// Starts the notes block at the end of the file. Everything after it is notes.
+    static let notesMarker = "<!-- notes: loose notes on the map, not part of the paper -->"
+
+    /// `- text <!-- id=u1 to=c3 pos=10,20 -->`: one note of the notes block. A bare `- text` is a note too.
+    static func noteItem(_ line: String) -> Idea? {
+        let t = trimmed(line)
+        guard t.hasPrefix("- ") else { return nil }
+        var text = String(t.dropFirst(2)), kv: [String: String] = [:]
+        if t.hasSuffix("-->"), let open = text.range(of: "<!--", options: .backwards),
+           let m = tokens(trimmed(String(text[open.upperBound...].dropLast(3)))) {
+            kv = m
+            text = String(text[..<open.lowerBound])
+            if text.hasSuffix(" ") { text.removeLast() }   // only the separator, so the text keeps its own spaces
+        } else {
+            text = trimmed(text)
+        }
+        return Idea(cid: kv["id"] ?? "", text: text, pos: point(kv["pos"]) ?? .zero, to: kv["to"] ?? "")
+    }
+
+    static func noteLine(_ n: Idea) -> String {
+        var meta: [String] = []
+        if !n.cid.isEmpty { meta.append("id=" + n.cid) }
+        if !n.to.isEmpty { meta.append("to=" + n.to) }
+        meta.append("pos=\(Int(n.pos.x.rounded())),\(Int(n.pos.y.rounded()))")
+        return (["-"] + (n.text.isEmpty ? [] : [oneLine(n.text)]) + ["<!--"] + meta + ["-->"]).joined(separator: " ")
+    }
+
+    static func islandLine(_ sid: String, _ p: CGPoint?) -> String? {
+        var kv: [String] = []
+        if !sid.isEmpty { kv.append("id=" + sid) }
+        if let p { kv += ["x=\(Int(p.x.rounded()))", "y=\(Int(p.y.rounded()))"] }
+        return kv.isEmpty ? nil : "<!-- island: " + kv.joined(separator: " ") + " -->"
     }
 
     static func keyValue(_ line: String) -> (String, String)? {
@@ -242,7 +321,7 @@ enum Markdown {
                         }
                         d.unplaced = items.map {
                             Idea(cid: $0["id"] ?? "", text: $0["text"] ?? "",
-                                 pos: CGPoint(x: Double($0["x"] ?? "") ?? 0, y: Double($0["y"] ?? "") ?? 0))
+                                 pos: CGPoint(x: Double($0["x"] ?? "") ?? 0, y: Double($0["y"] ?? "") ?? 0), to: $0["to"] ?? "")
                         }
                         d.unplacedRange = k..<j
                         k = j
@@ -253,14 +332,26 @@ enum Markdown {
             }
             d.origTitle = d.title
             d.origThesis = d.thesis
-            d.origUnplaced = d.unplaced
             i = end + 1
         }
+        // The notes block runs from its marker to the end of the file.
+        var body = Array(lines[i...])
+        var fence = false
+        for k in body.indices {
+            if body[k].hasPrefix("```") { fence.toggle() }
+            if !fence, comment(body[k], "notes") != nil {
+                d.notesLines = Array(body[k...])
+                d.unplaced += body[(k + 1)...].compactMap(noteItem)
+                body = Array(body[..<k])
+                break
+            }
+        }
+        d.origUnplaced = d.unplaced
         var chunks: [[String]] = []
         var current: [String] = []
         var seenHeading = false
         var inFence = false
-        for l in lines[i...] {
+        for l in body {
             if l.hasPrefix("```") { inFence.toggle() }
             if !inFence && isHeading(l) {
                 if seenHeading { chunks.append(current) } else { d.preamble = current }
@@ -271,6 +362,7 @@ enum Markdown {
             }
         }
         if seenHeading { chunks.append(current) } else { d.preamble = current }
+        if let k = d.preamble.firstIndex(where: isFormatLine) { d.preamble.remove(at: k) }
         d.sections = chunks.map(parseSection)
         return d
     }
@@ -280,11 +372,12 @@ enum Markdown {
         var j = 1
         var syn = ""
         var island: CGPoint? = nil
+        var sid = ""
         while j < ls.count {
             if trimmed(ls[j]).isEmpty { j += 1; continue }
             if let s = comment(ls[j], "synopsis") { syn = s; j += 1; continue }
             if let s = comment(ls[j], "island"), let kv = tokens(s) {
-                island = point("\(kv["x"] ?? ""),\(kv["y"] ?? "")"); j += 1; continue
+                island = point("\(kv["x"] ?? ""),\(kv["y"] ?? "")"); sid = kv["id"] ?? ""; j += 1; continue
             }
             break
         }
@@ -313,7 +406,7 @@ enum Markdown {
             paras.append(p)
         }
         return DocSection(title: title, synopsis: syn, island: island, origTitle: title, origSynopsis: syn,
-                          origIsland: island, headerLines: header, paragraphs: paras)
+                          origIsland: island, headerLines: header, paragraphs: paras, sid: sid, origSid: sid)
     }
 
     // MARK: Serialize
@@ -323,14 +416,6 @@ enum Markdown {
             fl[k] = yamlLine(key, value)
         } else {
             fl.insert(yamlLine(key, value), at: fl.count - 1)
-        }
-    }
-
-    static func unplacedLines(_ ideas: [Idea]) -> [String] {
-        guard !ideas.isEmpty else { return [] }
-        return ["unplaced:"] + ideas.flatMap {
-            ["  - id: " + $0.cid, "    text: " + yamlValue(oneLine($0.text)),
-             "    x: \(Int($0.pos.x.rounded()))", "    y: \(Int($0.pos.y.rounded()))"]
         }
     }
 
@@ -358,17 +443,15 @@ enum Markdown {
     static func serialize(_ d: PaperDoc) -> String {
         var out: [String] = []
         if var fl = d.frontLines {
-            if d.unplaced != d.origUnplaced {
-                let r = d.unplacedRange ?? (fl.count - 1)..<(fl.count - 1)
-                fl.replaceSubrange(r, with: unplacedLines(d.unplaced))
-            }
+            // Old files kept the notes in the front matter. They now go at the end.
+            if let r = d.unplacedRange { fl.removeSubrange(r) }
             if d.title != d.origTitle { setKey(&fl, "title", oneLine(d.title)) }
             if d.thesis != d.origThesis { setKey(&fl, "thesis", oneLine(d.thesis)) }
             out += fl
-        } else if !d.title.isEmpty || !d.thesis.isEmpty || !d.unplaced.isEmpty {
-            out += ["---", yamlLine("title", oneLine(d.title)), yamlLine("thesis", oneLine(d.thesis))]
-                + unplacedLines(d.unplaced) + ["---"]
+        } else if !d.title.isEmpty || !d.thesis.isEmpty {
+            out += ["---", yamlLine("title", oneLine(d.title)), yamlLine("thesis", oneLine(d.thesis)), "---"]
         }
+        out.append(formatLine)
         out += d.preamble
         for s in d.sections {
             var h = s.headerLines
@@ -376,9 +459,7 @@ enum Markdown {
             if s.synopsis != s.origSynopsis {
                 setComment(&h, "synopsis", s.synopsis.isEmpty ? nil : "<!-- synopsis: \(oneLine(s.synopsis)) -->")
             }
-            if s.island != s.origIsland {
-                setComment(&h, "island", s.island.map { "<!-- island: x=\(Int($0.x.rounded())) y=\(Int($0.y.rounded())) -->" })
-            }
+            if s.island != s.origIsland || s.sid != s.origSid { setComment(&h, "island", islandLine(s.sid, s.island)) }
             out += h
             var prevEndsBlank = true, prevMarker = false
             for p in s.paragraphs {
@@ -394,6 +475,113 @@ enum Markdown {
                 prevMarker = p.isMarker
             }
         }
+        if let nl = d.notesLines, d.unplacedRange == nil, d.unplaced == d.origUnplaced {
+            out += nl
+        } else if !d.unplaced.isEmpty {
+            if let l = out.last, !trimmed(l).isEmpty { out.append("") }
+            // Lines in the notes block that are not notes are kept after them (--check reports them).
+            let other = (d.notesLines ?? []).dropFirst().filter { !trimmed($0).isEmpty && noteItem($0) == nil }
+            out += [notesMarker] + d.unplaced.map(noteLine) + other + [""]
+        }
         return out.joined(separator: "\n")
+    }
+
+    // MARK: Repair and check
+
+    /// Repair breakage that has one obvious reading, never content: a claim comment whose metadata
+    /// is repeated (`<!-- claim: | id=c30 | id=c30 -->`, left by older versions for empty claims)
+    /// is rewritten once when the repeats agree. Returns one line per fix.
+    static func repair(_ d: inout PaperDoc) -> [String] {
+        var fixed: [String] = []
+        for si in d.sections.indices {
+            for pi in d.sections[si].paragraphs.indices {
+                let p = d.sections[si].paragraphs[pi]
+                guard let line = p.origClaimLine, let c = comment(line, "claim") else { continue }
+                let (text, groups) = claimParts(c)
+                let pairs = groups.flatMap { $0 }
+                guard groups.count > 1 || Set(pairs.map(\.0)).count < pairs.count else { continue }
+                var kv: [String: String] = [:], agree = true
+                for (k, v) in pairs {
+                    if let old = kv[k], old != v { agree = false }
+                    kv[k] = v
+                }
+                guard agree else { continue }
+                let m = meta(text, kv)
+                var q = p
+                (q.claim, q.cid, q.needs, q.pos, q.w) = (m.claim, m.cid, m.needs, m.pos, m.w)
+                q.orig = m
+                q.origClaimLine = claimLine(m)
+                d.sections[si].paragraphs[pi] = q
+                fixed.append("claim \(m.cid): merged repeated metadata into \(q.origClaimLine!)")
+            }
+        }
+        return fixed
+    }
+
+    /// Problems worth fixing by hand: malformed claim comments, duplicate or dangling ids, empty or
+    /// placeholder claims, ids with another kind's prefix (s = section, c = claim, u = note).
+    static func check(_ text: String) -> [String] {
+        var r: [String] = []
+        let lines = text.components(separatedBy: "\n")
+        for (k, l) in lines.enumerated() {
+            guard let c = comment(l, "claim") else { continue }
+            let pairs = claimParts(c).groups.flatMap { $0 }
+            if claimParts(c).groups.count > 1 || Set(pairs.map(\.0)).count < pairs.count {
+                r.append("line \(k + 1): malformed claim comment (metadata repeated): \(trimmed(l))")
+            }
+        }
+        var d = parse(text)
+        _ = repair(&d)
+        func quote(_ s: String) -> String { "\"" + (s.count > 50 ? s.prefix(50) + "…" : s) + "\"" }
+        var seen: [String: String] = [:]
+        func id(_ id: String, _ what: String, _ prefix: Character) {
+            guard !id.isEmpty else { return }
+            if let w = seen[id] { r.append("duplicate id \(id): \(w) and \(what)") } else { seen[id] = what }
+            if let p = id.first, "scu".contains(p), p != prefix { r.append("\(what): id \(id) has the prefix of another kind (\(prefix)* expected)") }
+        }
+        let cids = Set(d.sections.flatMap { $0.paragraphs.map(\.cid) }).subtracting([""])
+        let targets = cids.union(d.sections.map(\.sid)).subtracting([""])
+        for s in d.sections {
+            id(s.sid, "section \(quote(s.title))", "s")
+            for p in s.paragraphs where p.origClaimLine != nil {
+                let what = "claim \(p.cid.isEmpty ? "" : p.cid + " ")\(quote(p.claim)) in \(quote(s.title))"
+                id(p.cid, what, "c")
+                if trimmed(p.claim).isEmpty { r.append("\(what): empty claim text") }
+                if trimmed(p.claim) == "New claim" { r.append("\(what): placeholder text") }
+                for n in p.needs where !cids.contains(n) { r.append("\(what): needs unknown id \(n)") }
+            }
+        }
+        for n in d.unplaced {
+            let what = "note \(n.cid.isEmpty ? "" : n.cid + " ")\(quote(n.text))"
+            id(n.cid, what, "u")
+            if !n.to.isEmpty, !targets.contains(n.to) { r.append("\(what): to= unknown section or claim id \(n.to)") }
+        }
+        for l in (d.notesLines ?? []).dropFirst() where !trimmed(l).isEmpty && noteItem(l) == nil {
+            r.append("notes block: not a `- note` line: \(trimmed(l))")
+        }
+        return r
+    }
+}
+
+extension PaperDoc {
+    /// Give every section, claim, block and note an id: `s`/`c`/`u` plus the smallest unused integer.
+    mutating func assignIDs() {
+        var used = Set(sections.map(\.sid) + sections.flatMap { $0.paragraphs.map(\.cid) } + unplaced.map(\.cid))
+        func next(_ prefix: String) -> String {
+            var n = 1
+            while used.contains(prefix + "\(n)") { n += 1 }
+            used.insert(prefix + "\(n)")
+            return prefix + "\(n)"
+        }
+        for si in sections.indices where sections[si].sid.isEmpty { sections[si].sid = next("s") }
+        for si in sections.indices {
+            for pi in sections[si].paragraphs.indices {
+                let p = sections[si].paragraphs[pi]
+                if p.cid.isEmpty, p.origClaimLine != nil || !p.claim.isEmpty || p.isBlock {
+                    sections[si].paragraphs[pi].cid = next("c")
+                }
+            }
+        }
+        for i in unplaced.indices where unplaced[i].cid.isEmpty { unplaced[i].cid = next("u") }
     }
 }
