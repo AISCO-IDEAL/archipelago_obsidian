@@ -228,5 +228,23 @@ console.log('blocks that are switched off');
   ok(C.serialize(mk('s2')).includes('inactive: s2') && C.serialize(C.parse(C.serialize(mk('s2')))) === C.serialize(mk('s2')), 'the switch is saved in the front matter and comes back');
   ok(L.toLatex(mk('s2'), {}).tex === L.toLatex(C.parse(C.serialize(mk('s2'))), {}).tex, 'the LaTeX is the same after saving and reading');
 }
+console.log('acmtog template');
+{
+  const acm = L.BUILTIN.find(t => t.name === 'acmtog');
+  const doc = C.parse('---\ntitle: T\nthesis: The thesis.\nauthor: A. Author\n---\n<!-- archipelago v1 -->\n# Intro\n<!-- island: id=s1 x=0 y=0 -->\nText [@k1].\n');
+  const cited = L.toLatex(doc, { template: acm.text, bibFiles: ['refs'] }).tex;
+  ok(acm && cited.includes('{acmart}') && cited.includes('\\author{A. Author}'), 'acmtog is a built-in template, with the author');
+  ok(cited.includes('\\begin{abstract}\nThe thesis.\n\\end{abstract}'), 'the thesis is the abstract');
+  ok(cited.includes('\\bibliographystyle{ACM-Reference-Format}\n\\bibliography{refs}') && !cited.includes('plainnat'), 'ACM\'s reference style when the text cites');
+  const plain = C.parse('<!-- archipelago v1 -->\n# Intro\n<!-- island: id=s1 x=0 y=0 -->\nNo citations.\n');
+  ok(!L.toLatex(plain, { template: acm.text, bibFiles: ['refs'] }).tex.includes('\\bibliography'), 'no bibliography when nothing is cited');
+}
+
+console.log('Tectonic output');
+{
+  const e = L.logErrors('warning: main.tex:62: Overfull \\hbox (4.3pt too wide)\nerror: main.tex:119: Unable to load picture or PDF file \'figures/x.png\'\nwarning: acmart.cls: something', 'main.tex');
+  ok(e.length === 1 && e[0].line === 119 && /Unable to load picture/.test(e[0].text), 'warnings are not errors, an error of Tectonic has its line', e);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

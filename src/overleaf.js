@@ -193,6 +193,62 @@ class Overleaf {
     if (/^[0-9a-f]{40}$/.test(this.before || '')) await this.git('reset', '--quiet', '--hard', this.before);
   }
 
+  publishedPath() { return require('path').join(this.dir, '.git', 'archipelago-published'); }
+
+  /** Export: the document's folder goes to Overleaf one way. Overleaf's edits never come back: the commit is made on top of what
+   *  Overleaf has and makes the project the same as the folder (files only on Overleaf are removed). When Overleaf has commits that
+   *  this computer did not push, nothing is pushed unless `overwrite`: { moved: true, log, stat }. Returns { error } | { moved, … }
+   *  | { ok, unchanged } | { ok, message }. */
+  async publish(tex, assets, overwrite) {
+    const fs = require('fs'), path = require('path');
+    if (/^https?:/.test(this.url) && !isOverleaf(this.url)) return { error: `Only Overleaf projects (https://git.overleaf.com/…) can be exported to, and this document names ${this.url}.` };
+    if (!this.token && /^https?:/.test(this.url)) return { error: 'An Overleaf Git token is needed: Overleaf > Account settings > Git integration > Generate token, then paste it in Settings > Archipelago.' };
+    await this.plugin.writeProject(this.doc, tex, assets);
+    if (!fs.existsSync(path.join(this.dir, '.git'))) {
+      fs.mkdirSync(path.dirname(this.dir), { recursive: true });
+      const r = await git(['clone', '--quiet', '--', this.url, this.dir], require('os').homedir(), this.token);
+      if (r.code !== 0) { fs.rmSync(this.dir, { recursive: true, force: true }); return this.fail(r, 'Cloning the Overleaf project'); }
+    }
+    const f = await this.git('fetch', '--quiet', 'origin');
+    if (f.code !== 0) return this.fail(f, 'Fetching from Overleaf');
+    const branch = await this.branch(), remoteRef = 'origin/' + branch;
+    const remote = ((await this.git('rev-parse', '--verify', '--quiet', remoteRef)).out || '').trim();
+    let last = '';
+    try { last = fs.readFileSync(this.publishedPath(), 'utf8').trim(); } catch { /* never exported from here */ }
+    if (remote && remote !== last && !overwrite) {
+      const range = last ? `${last}..${remoteRef}` : remoteRef;
+      const log = ((await this.git('log', '--format=%h  %an, %ar: %s', '-n', '8', range)).out || '').trim();
+      const stat = last ? ((await this.git('diff', '--stat', last, remoteRef)).out || '').trim() : '';
+      return { moved: true, first: !last, log, stat };
+    }
+    // start from what Overleaf has (or an empty branch), then make the files exactly the folder's
+    if (remote) await this.git('reset', '--quiet', '--hard', remoteRef);
+    const oldTex = this.texOf(this.dir) || '';
+    const local = await vaultFiles(this.app, this.folder), adapter = adapterOf(this.app);
+    for (const rel of diskFiles(this.dir)) if (!local.includes(rel)) fs.rmSync(path.join(this.dir, rel));
+    for (const rel of local) {
+      const data = Buffer.from(await adapter.readBinary(`${this.folder}/${rel}`)), dest = path.join(this.dir, rel);
+      if (fs.existsSync(dest) && fs.readFileSync(dest).equals(data)) continue;
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, data);
+    }
+    await this.git('add', '-A');
+    if ((await this.git('diff', '--cached', '--quiet')).code === 0) {
+      if (remote) fs.writeFileSync(this.publishedPath(), remote);
+      this.saveManifest();
+      return { ok: true, unchanged: true };
+    }
+    const message = Latex.exportMessage(oldTex, this.texOf(this.dir) || '', ((await this.git('diff', '--cached', '--shortstat')).out || '').trim());
+    const c = await this.git('commit', '--quiet', '-m', message);
+    if (c.code !== 0) return this.fail(c, 'Committing');
+    const lease = remote ? [`--force-with-lease=${branch}:${remote}`] : [];
+    const p = await this.git('push', '--quiet', ...lease, 'origin', 'HEAD:' + branch);
+    if (p.code !== 0) return /rejected|stale info|fetch first|non-fast-forward/i.test(p.out) ? { error: 'Overleaf changed while exporting: export again.' } : this.fail(p, 'Pushing to Overleaf');
+    fs.writeFileSync(this.publishedPath(), ((await this.git('rev-parse', 'HEAD')).out || '').trim());
+    this.saveManifest();
+    return { ok: true, message };
+  }
+
   /** The second half: the .tex of the document (after taking the changes over) into the folder and to Overleaf. */
   async push(tex, assets) {
     await this.plugin.writeProject(this.doc, tex, assets);

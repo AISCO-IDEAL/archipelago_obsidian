@@ -7,7 +7,7 @@
 // edited LaTeX into the document will go by.
 //
 // Templates are LaTeX files with placeholders: {{title}}, {{thesis}}, {{author}}, {{date}}, {{babel}}, {{body}},
-// {{bibliography}}, {{bibfiles}}. `{{#key}} … {{/key}}` keeps what is between only when the value is not empty
+// {{bibliography}}, {{bibfiles}}, {{citedbib}} (the .bib files only when the text cites). `{{#key}} … {{/key}}` keeps what is between only when the value is not empty
 // (`{{^key}} … {{/key}}`: only when it is). Placeholders the template does not use are simply not there.
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(require('./core.js'));
@@ -91,9 +91,36 @@
 \end{document}
 `;
 
+  // ACM TOG (SIGGRAPH look). acmart loads natbib, graphicx, booktabs, amsmath, hyperref and xcolor itself.
+  const ACMTOG = String.raw`\documentclass[acmtog,review]{acmart}
+
+\setcopyright{none}
+\settopmatter{printacmref=false}
+\renewcommand\footnotetextcopyrightpermission[1]{}
+\setcounter{secnumdepth}{5}
+
+\begin{document}
+
+\title{{{title}}}
+{{#author}}\author{{{author}}}
+\affiliation{\institution{ETH Zürich}\city{Zürich}\country{Switzerland}}{{/author}}
+{{#thesis}}\begin{abstract}
+{{thesis}}
+\end{abstract}{{/thesis}}
+
+\maketitle
+
+{{body}}
+
+{{#citedbib}}\bibliographystyle{ACM-Reference-Format}
+\bibliography{{{citedbib}}}{{/citedbib}}
+\end{document}
+`;
+
   const BUILTIN = [
     { name: 'article', text: ARTICLE, builtin: true },
     { name: 'plex', text: PLEX, builtin: true },
+    { name: 'acmtog', text: ACMTOG, builtin: true },
   ];
 
   // ---- inline Markdown ----
@@ -677,6 +704,7 @@
       title: inline(C.trimmed(d.title), ctx), thesis: inline(C.trimmed(d.thesis), ctx),
       author: inline(author, ctx), date: date ? inline(date, ctx) : '\\today',
       babel: babelName(front(d, 'lang')), bibliography, bibfiles: bibFiles.join(','),
+      citedbib: bibliography ? bibFiles.join(',') : '',   // the .bib files, only when the text cites (for a template's own style)
       body: markers ? '%% apg body\n' + body + '\n%% apg end' : body,
     };
     const tex = addPackages(fill(opts.template || ARTICLE, values), ctx.features);
@@ -699,7 +727,9 @@
   function logErrors(log, texName) {
     const out = [], lines = String(log || '').split(/\r?\n/);
     for (let k = 0; k < lines.length; k++) {
-      const fl = lines[k].match(/^(.*?\.(?:tex|cls|sty)):(\d+): (.*)$/);
+      // Tectonic's own output: `warning: …` is no error, `error: main.tex:12: …` is one
+      if (/^warning: /.test(lines[k])) continue;
+      const fl = lines[k].replace(/^error: /, '').match(/^(.*?\.(?:tex|cls|sty)):(\d+): (.*)$/);
       if (fl) {
         const file = fl[1].replace(/^.*\//, ''), ours = !texName || file === texName;
         out.push({ line: ours ? +fl[2] : 0, text: (ours ? '' : file + ': ') + fl[3] + nextLines(lines, k) });
@@ -711,7 +741,9 @@
         out.push({ line, text: lines[k].slice(2) });
       }
     }
-    return out;
+    // the same error as `! …` in the log and as `main.tex:12: …` in Tectonic's output: once
+    const seen = new Set();
+    return out.filter(e => { const key = e.line + '|' + e.text.replace(/\.$/, ''); if (seen.has(key)) return false; seen.add(key); return true; });
   }
   // "Undefined control sequence." is followed by the line that has it; that line says which.
   function nextLines(lines, k) {
@@ -734,5 +766,83 @@
     d.frontLines = fl;
   }
 
-  return { BUILTIN, toLatex, imageWidthIn, inline, proseText, citation, figureBlock, tableBlock, equationBlock, citesIn, cssColor, SECTIONING, ESC, escape, fill, bibKeys, bibEntries, bibFromNote, wikiCitation, keyAtLine, logErrors, front, setFront, babelName, segments };
+  // ---- export (shared by the Obsidian plugin and the Mac app; only the programs they start differ) ----
+
+  /** A short stable hash of a text (folder names in the caches). */
+  const hashOf = s => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return (h >>> 0).toString(36); };
+
+  /** The lines of `tex` around line `n`, numbered. */
+  function texAround(tex, n, k = 3) {
+    const lines = String(tex).split('\n'), a = Math.max(1, n - k), b = Math.min(lines.length, n + k), out = [];
+    for (let i = a; i <= b; i++) out.push(`${i === n ? '>' : ' '}${String(i).padStart(5)} | ${lines[i - 1]}`);
+    return out.join('\n');
+  }
+
+  /** The question for the fix pass: a small model gets the compile errors and the note, and answers with exact replacements in
+   *  the note (the LaTeX is made from the note again, so a fix of the LaTeX would not last). `res`: { errors: [{ line, text }], log }. */
+  function fixPrompt(note, res, tex) {
+    const errs = (res.errors || []).slice(0, 8).map(e => `- ${e.text}${e.line ? `\n  LaTeX around line ${e.line}:\n${texAround(tex, e.line)}` : ''}`).join('\n');
+    return [
+      'A paper is written as a Markdown note (the Archipelago format) and turned into LaTeX by a program. The LaTeX does not compile.',
+      'Fix the cause in the NOTE, not in the LaTeX: the program writes the LaTeX again from the note.',
+      'Typical causes: a stray $, an unescaped LaTeX special character in math, an unbalanced brace, a bad command name, a broken equation.',
+      'Rules: change as little as possible. Repair broken math, never remove it or turn it into plain text. Never change the meaning of the text. Never touch HTML comments (<!-- ... -->), ids or the front matter.',
+      'Answer with JSON only, no prose, no code fence: {"edits":[{"old":"exact text from the note","new":"replacement"}]}.',
+      'Each "old" must occur exactly once in the note: include enough of the surrounding text. Answer {"edits":[]} when the cause is not in the note (a template or package problem).',
+      '', 'ERRORS:', errs || '(none listed; the end of the log)\n' + String(res.log || '').split('\n').slice(-30).join('\n'),
+      '', 'NOTE:', note,
+    ].join('\n');
+  }
+
+  /** The answer of the fix pass applied to the note: { text, done: [{ old, new }] }. An edit whose text is not in the note exactly
+   *  once is skipped. */
+  function applyFixes(note, answer) {
+    let edits = [];
+    try { const m = String(answer).match(/\{[\s\S]*\}/); edits = m ? JSON.parse(m[0]).edits || [] : []; } catch { edits = []; }
+    let text = note;
+    const done = [];
+    for (const e of Array.isArray(edits) ? edits : []) {
+      if (!e || typeof e.old !== 'string' || typeof e.new !== 'string' || !e.old || e.old === e.new) continue;
+      if (text.split(e.old).length !== 2) continue;
+      text = text.replace(e.old, () => e.new);
+      done.push({ old: e.old, new: e.new });
+    }
+    return { text, done };
+  }
+
+  /** The headings of a .tex with the text under each: [[title, text]] ('' for what comes before the first). */
+  function texSections(tex) {
+    const out = [['', '']];
+    for (const line of String(tex).split('\n')) {
+      const m = line.match(/^\\(?:sub)*section\*?\{(.*)\}\s*$/);
+      if (m) out.push([m[1], '']); else out[out.length - 1][1] += line + '\n';
+    }
+    return out;
+  }
+
+  /** The commit message of an export: the local time, the sections that changed, and Git's short stat. */
+  function exportMessage(oldTex, newTex, shortstat, now = new Date()) {
+    const before = new Map(texSections(oldTex)), after = texSections(newTex);
+    const changed = after.filter(([t, text]) => before.get(t) !== text).map(([t]) => t || 'front matter');
+    const gone = [...before.keys()].filter(t => t && !after.some(([n]) => n === t));
+    const pad = n => String(n).padStart(2, '0');
+    const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+    const parts = [...changed.slice(0, 4), ...(changed.length > 4 ? [`+${changed.length - 4} more`] : []), ...gone.slice(0, 2).map(t => 'removed ' + t)];
+    const num = re => (String(shortstat).match(re) || [, ''])[1];
+    const files = num(/(\d+) files? changed/), plus = num(/(\d+) insertion/), minus = num(/(\d+) deletion/);
+    const stat = [files && `${files} file${files === '1' ? '' : 's'}`, plus && `+${plus}`, minus && `-${minus}`].filter(Boolean).join(' ');
+    return `Export ${stamp}${parts.length ? ': ' + parts.join(', ') : ''}${stat ? ` (${stat})` : ''}`;
+  }
+
+  /** A file name made safe for LaTeX, Git and every file system. */
+  const fileSlug = name => String(name).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/ß/g, 'ss').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'document';
+
+  /** Put into a project folder: Overleaf then compiles with XeLaTeX too, like Tectonic. */
+  const LATEXMKRC = `# Written by Archipelago: compile with XeLaTeX, like Archipelago's engine (Tectonic, which is XeTeX).
+# Delete this file to use the compiler chosen in Overleaf's menu again (Archipelago writes it again only while it is missing).
+$pdflatex = 'xelatex %O %S';
+$lualatex = 'xelatex %O %S';
+`;
+
+  return { hashOf, fileSlug, LATEXMKRC, fixPrompt, applyFixes, exportMessage, texSections, BUILTIN, toLatex, imageWidthIn, inline, proseText, citation, figureBlock, tableBlock, equationBlock, citesIn, cssColor, SECTIONING, ESC, escape, fill, bibKeys, bibEntries, bibFromNote, wikiCitation, keyAtLine, logErrors, front, setFront, babelName, segments };
 });

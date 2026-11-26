@@ -97,7 +97,7 @@ const S = {
   sourceOpen: new Set(), highlight: null, conflict: null, fade: false,
   // LaTeX and PDF: what the vault has for them (templates, .bib files), the last compile and the PDF shown
   tex: { info: null, templates: null, compiling: false, result: null, pdf: null, pdfFor: null, showLog: false, scrollTo: null,
-    outside: false, report: null, syncing: false, preview: null, installing: false, pending: null },
+    outside: false, report: null, syncing: false, exporting: false, preview: null, installing: false, pending: null },
 };
 let undoStack = [], redoStack = [], breakUndo = true, lastChange = 0, depth = 0;
 let destroyed = false, fitTimer = null;
@@ -2756,15 +2756,114 @@ async function guardOutside(auto) {
 
 const overleafProject = url => { const m = String(url).match(/git\.overleaf\.com\/([0-9a-f]{24})/i); return m ? 'https://www.overleaf.com/project/' + m[1] : null; };
 
-async function connectOverleaf() {
+/** Ask for the Overleaf project and keep it in the front matter (`overleaf:`); returns its Git URL or null. */
+async function askOverleafUrl() {
   const input = await host.prompt('Connect to Overleaf',
-    'The address of the Overleaf project (as the browser shows it) or its Git URL (Overleaf: Menu > Git). Start with "New Project > Upload Project" and the zip of this menu, or with an empty project.',
+    'The address of the Overleaf project (as the browser shows it) or its Git URL (Overleaf: Menu > Git). An empty project is best: Export replaces what is there.',
     'https://www.overleaf.com/project/…');
-  if (input == null) return;
+  if (input == null) return null;
   const url = host.latex.overleafUrl(input);
-  if (!url) { host.notice('Archipelago: that is not the address of an Overleaf project'); return; }
+  if (!url) { host.notice('Archipelago: that is not the address of an Overleaf project'); return null; }
   change(() => Latex.setFront(S.doc, 'overleaf', url));
-  await syncOverleaf();
+  return url;
+}
+
+async function connectOverleaf() {
+  if (await askOverleafUrl()) await exportPaper();
+}
+
+// ---- export: quick check, fix pass, one-way push to Overleaf, full PDF ----
+//
+// The document is the only source: Overleaf gets the folder, and nothing comes back from it. Edits made on Overleaf (or to the
+// .tex in the folder) are overwritten, after the user has seen them and said so.
+
+const MAX_FIX_ROUNDS = 2;
+
+/** One fix pass: a small model gets the errors and the note, and answers with exact replacements in the note. They are applied as
+ *  one undo step. Returns the edits applied ([{ old, new }]), or null when there was nothing it could fix. */
+async function agentFix(res, tex) {
+  const note = currentText();
+  const a = await host.latex.askAgent(Latex.fixPrompt(note, res, tex));
+  if (!a.ok) { host.notice('Archipelago: the fix pass could not run Claude: ' + a.text.trim().slice(0, 300)); return null; }
+  const { text, done } = Latex.applyFixes(note, a.text);
+  if (!done.length) return null;
+  act(() => adopt(text));
+  return done;
+}
+
+/** Export: check the LaTeX quickly, let a small model fix the note (at most MAX_FIX_ROUNDS times), commit and push the project to
+ *  the document's Overleaf project (one way), then make the PDF here. */
+async function exportPaper() {
+  if (!host.latex || S.tex.exporting) return;
+  let url = Latex.front(S.doc, 'overleaf');
+  if (!url) { url = await askOverleafUrl(); if (!url) return; }
+  const ol = host.latex.overleaf(url);
+  if (!ol.lock()) { host.notice('Archipelago: this Overleaf project is being exported already (in another tab?)'); return; }
+  S.tex.exporting = true;
+  requestRender();
+  let pushed = false;
+  const fixes = [];
+  try {
+    await flush();
+    await enterLatex();
+    if (destroyed) return;
+    // 1. quick check, and the fix pass
+    for (let round = 0; ; round++) {
+      setStatus(round ? `Export: checking again after fix ${round}…` : 'Export: checking the LaTeX…');
+      requestRender();
+      await refreshPending();
+      const tex = latexResult().tex;
+      const bib = S.tex.pending && S.tex.pending.entries.length ? S.tex.pending.entries.join('\n\n') + '\n' : '';
+      const res = await host.latex.check(tex, bib);
+      if (destroyed) return;
+      res.tex = tex;
+      res.errors = (res.errors || []).map(e => ({ ...e, key: e.line ? Latex.keyAtLine(tex, e.line) : '' }));
+      if (res.needsTectonic) { S.tex.result = res; setStatus('Tectonic is not downloaded yet'); return; }
+      if (res.ok) break;
+      const fixed = round < MAX_FIX_ROUNDS ? (setStatus(`Export: ${res.errors.length || 'some'} LaTeX error(s), asking Claude for a fix…`), requestRender(), await agentFix(res, tex)) : null;
+      if (!fixed) {
+        S.tex.result = res;
+        setStatus('Export stopped: LaTeX errors');
+        host.notice('Archipelago: export stopped, the LaTeX has errors' + (round ? ' that the fix pass could not repair' : '') + '. They are listed in the LaTeX view.');
+        setLevelInternal('latex');
+        return;
+      }
+      fixes.push(...fixed);
+      await flush();
+    }
+    if (fixes.length) host.notice('Archipelago: the fix pass changed the note (Ctrl+Z undoes it):\n' + fixes.map(e => `“${e.old.slice(0, 60)}” → “${e.new.slice(0, 60)}”`).join('\n'), 15000);
+    // 2. the .tex in the folder was edited outside: it is kept beside it and overwritten
+    const f = await host.latex.readTex(), norm = FromLatex.norm;
+    if (f.text && f.base && norm(f.text) !== norm(f.base) && norm(f.text) !== norm(latexResult().tex)) {
+      const copy = await host.latex.keepCopy(f.text);
+      host.notice('Archipelago: the .tex was edited outside Archipelago. It is overwritten; the edited version is kept in ' + copy);
+    }
+    S.tex.outside = false;
+    await syncBib();
+    // 3. commit and push, one way
+    setStatus('Export: pushing to Overleaf…');
+    requestRender();
+    let p = await ol.publish(latexResult().tex, false);
+    if (p.moved) {
+      const what = p.first ? 'The Overleaf project has content that Archipelago did not export (a new project\'s main.tex, an upload).' : 'The Overleaf project was changed outside Archipelago since the last export. Edits made there are not taken over: this document is the only source.';
+      const ok = await host.choose('Overwrite the Overleaf project?', what + (p.log ? '\n\n' + p.log : '') + (p.stat ? '\n\n' + p.stat : '') + '\n\nOverleaf keeps the old version in its history.',
+        [{ label: 'Overwrite it', value: true, warning: true }]);
+      if (ok !== true) { setStatus('Export cancelled'); return; }
+      p = await ol.publish(latexResult().tex, true);
+    }
+    if (p.error) { host.notice('Archipelago: ' + p.error); setStatus('Export failed'); return; }
+    pushed = true;
+    setStatus(p.unchanged ? 'Overleaf is up to date ' + time() : 'Exported ' + time() + ': ' + p.message);
+  } catch (e) {
+    host.notice('Archipelago: the export failed: ' + (e.message || e));
+    setStatus('Export failed');
+  } finally {
+    ol.unlock();
+    S.tex.exporting = false;
+    requestRender();
+  }
+  // 4. the full PDF, here
+  if (pushed && !destroyed) { if (S.level !== 'pdf') setLevelInternal('pdf'); compile(); }
 }
 
 /** Sync with the Overleaf project of the document (front matter `overleaf:`): the document's .tex goes up, Overleaf's edits
@@ -2868,6 +2967,8 @@ async function overleafZip() {
 /** Every 20 s: the document with `overleaf-sync: <minutes>` in its front matter is synced when that long has passed (not while
  *  typing, not while another sync runs). */
 function autoSyncTick() {
+  return;   // this fork exports one way (exportPaper): Overleaf's edits never come back by themselves
+  // eslint-disable-next-line no-unreachable
   const mins = S.doc && +Latex.front(S.doc, 'overleaf-sync');
   if (destroyed || !(mins > 0) || !host.latex || !host.latex.overleafUrl(Latex.front(S.doc, 'overleaf')) || S.tex.syncing) return;
   const now = Date.now();
@@ -2895,8 +2996,7 @@ function autoSyncRow() {
 function overleafMenu(ev) {
   const url = Latex.front(S.doc, 'overleaf'), project = url && overleafProject(url);
   const items = url
-    ? [{ label: S.tex.syncing ? 'Syncing…' : 'Sync with Overleaf', disabled: S.tex.syncing, action: () => syncOverleaf() },
-      { node: autoSyncRow() },
+    ? [{ label: S.tex.exporting ? 'Exporting…' : 'Export to Overleaf', disabled: S.tex.exporting, action: () => exportPaper() },
       project && { label: 'Open the project on Overleaf', action: () => host.openLink(project, true) },
       { label: 'Disconnect from Overleaf', action: () => change(() => Latex.setFront(S.doc, 'overleaf', '')) }]
     : [{ label: 'Connect to Overleaf…', action: connectOverleaf }];
@@ -3002,8 +3102,8 @@ function latexBar(r, forPdf) {
       ? [btn('Apply', 'Take the edited LaTeX over into the document (one undo step; what cannot be taken over is listed)', applyEdit, 'primary'), btn('Cancel', 'Discard the edits', () => { S.tex.editing = false; S.tex.draft = null; requestRender(); })]
       : [btn('Edit', 'Edit the LaTeX here: Apply takes the text, titles, captions, tables and equations over into the document', () => { S.tex.editing = true; S.tex.draft = null; requestRender(); })]));
   }
-  const auto = +Latex.front(S.doc, 'overleaf-sync') > 0;
-  right.append(btn((S.tex.syncing ? 'Syncing…' : 'Overleaf') + (auto ? ' ⟳' : '') + ' ▾', Latex.front(S.doc, 'overleaf') ? 'Sync with Overleaf, auto-sync, or download a zip' : 'Connect to Overleaf, or download a zip to upload there', ev => overleafMenu(ev)));
+  right.append(btn('Overleaf ▾', Latex.front(S.doc, 'overleaf') ? 'Open the project on Overleaf, disconnect, or download a zip' : 'Connect to Overleaf, or download a zip to upload there', ev => overleafMenu(ev)));
+  right.append(btn(S.tex.exporting ? 'Exporting…' : 'Export', 'Check the LaTeX (a small model fixes errors in the note), commit and push to Overleaf, then make the PDF here. Overleaf\'s own edits are overwritten.', () => exportPaper(), 'primary'));
   right.append(btn('⋯', 'More', ev => {
     const rr = ev.currentTarget.getBoundingClientRect();
     showMenu(rr.left, rr.bottom + 2, [
@@ -3215,7 +3315,7 @@ function destroy() {
 
 return {
   load, flush, destroy, diskChanged, applyTheme, setLevel, getLevel: () => S.level, fit: fitKey,
-  compile: () => compile(), latexText: () => latexResult().tex, syncOverleaf: () => syncOverleaf(),
+  compile: () => compile(), latexText: () => latexResult().tex, syncOverleaf: () => syncOverleaf(), exportPaper: () => exportPaper(),
   /** A style shortcut (b, i, s, hl) pressed with the focus in a text field that has styles and a selection: true when applied. */
   styleKey: kind => {
     const a = shadow.activeElement;

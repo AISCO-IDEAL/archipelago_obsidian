@@ -184,7 +184,7 @@ async function listDir(app, dir) { try { return await adapterOf(app).list(dir); 
 const baseOf = p => p.slice(p.lastIndexOf('/') + 1);
 
 /** A name for files that LaTeX, BibTeX and Overleaf take: no blanks or special characters (accents are dropped). */
-const fileSlug = name => name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/ß/g, 'ss').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'document';
+const fileSlug = name => Latex.fileSlug(name);
 
 // ---- Tectonic: the LaTeX engine Archipelago downloads itself ----
 // One program (XeTeX and BibTeX inside), downloaded once from its GitHub release and checked against the SHA-256 below. It
@@ -268,11 +268,7 @@ async function downloadTectonic() {
 /** For Overleaf (Overleaf reads it from the project): compile with XeLaTeX, the engine of Tectonic, so Overleaf's PDF is set
  *  like the one in Obsidian. Written (with the .tex) when the project is synced or zipped, and only when the folder has none,
  *  so one made by hand stays. */
-const LATEXMKRC = `# Written by Archipelago: compile with XeLaTeX, like Archipelago's engine (Tectonic, which is XeTeX).
-# Delete this file to use the compiler chosen in Overleaf's menu again (Archipelago writes it again only while it is missing).
-$pdflatex = 'xelatex %O %S';
-$lualatex = 'xelatex %O %S';
-`;
+const LATEXMKRC = Latex.LATEXMKRC;
 
 /** Where programs (git) are, for an Obsidian started from the desktop without the shell's PATH (macOS). */
 const EXTRA_PATH = { darwin: ['/Library/TeX/texbin', '/opt/homebrew/bin', '/usr/local/bin'], linux: ['/usr/local/bin'], win32: [] };
@@ -326,7 +322,7 @@ function makeZip(entries) {
   return Buffer.concat([...locals, cd, end]);
 }
 
-const hashOf = s => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return (h >>> 0).toString(36); };
+const hashOf = s => Latex.hashOf(s);   // shared with the Mac app (same cache folders)
 
 class ImageModal extends FuzzySuggestModal {
   constructor(app, onChoose) {
@@ -513,9 +509,10 @@ function freePath(app, folder, stem, ext = DOC_EXT) {
   }
 }
 
-function newDocumentText() {
+function newDocumentText(template) {
   const d = Core.newDoc();
   d.sections.push(Core.newSection('Untitled', { x: 40, y: 80 }));
+  if (template) Latex.setFront(d, 'latex', template);   // switchable later in the LaTeX view
   Core.assignIDs(d);
   return Core.serialize(d);
 }
@@ -598,7 +595,14 @@ module.exports = class ArchipelagoPlugin extends Plugin {
 
     const create = async folder => {
       this.app.vault.getConfig('newFileLocation');   // see storeFigure
-      const file = await this.app.vault.create(freePath(this.app, folder, 'Untitled'), newDocumentText());
+      // the paper's LaTeX template is chosen first (the LaTeX view changes it later)
+      await this.ensureTemplateFolder().catch(() => {});
+      const templates = await this.latexTemplates();
+      const template = templates.length > 1
+        ? await chooseDialog(this.app, 'New paper', 'Which LaTeX template? You can change it later in the LaTeX view.', templates.map((t, k) => ({ label: t.name, value: t.name, cta: k === 0 })))
+        : (templates[0] || {}).name;
+      if (!template) return;
+      const file = await this.app.vault.create(freePath(this.app, folder, 'Untitled'), newDocumentText(template));
       await openFile(this.app, file, true);
     };
     const newHere = () => { this.app.vault.getConfig('newFileLocation'); return create(this.app.fileManager.getNewFileParent(this.app.workspace.getActiveFile()?.path ?? '')); };
@@ -616,7 +620,7 @@ module.exports = class ArchipelagoPlugin extends Plugin {
     onView('show-pdf', 'Show PDF', ui => ui.setLevel('pdf'));
     onView('compile', 'Compile the PDF', ui => ui.compile());
     onView('write-project', 'Write the project files into the document folder (.tex, .bib, images)', ui => ui.writeProject());
-    onView('overleaf-sync', 'Sync with Overleaf', ui => ui.syncOverleaf());
+    onView('export', 'Export: check the LaTeX, push to Overleaf, make the PDF', ui => ui.exportPaper());
     onView('fit', 'Fit the whole map in view', ui => ui.fit());
     onView('group', 'Group the selected claims', ui => ui.group());
     onView('ungroup', 'Ungroup the groups of the selected claims', ui => ui.ungroup());
@@ -828,14 +832,17 @@ module.exports = class ArchipelagoPlugin extends Plugin {
     // stays deleted, also when every template is deleted: the template list then offers the built-in ones without
     // writing them, so a sync tool that carries the deletion to another computer does not get them back from here.
     await makeDirs(this.app, dir);
-    if (this.settings.templatesWritten) return;
-    if (!(await listDir(this.app, dir)).files.some(f => /\.tex$/i.test(f))) {
-      for (const t of Latex.BUILTIN) {
-        const path = normalizePath(`${dir}/${t.name}.tex`);
-        if (!(await fileExists(this.app, path))) await writeText(this.app, path, t.text);
-      }
+    // A built-in template added in a later version (acmtog) is written once too, also into a folder that has templates.
+    const known = this.settings.builtinsWritten || (this.settings.templatesWritten ? ['article', 'plex'] : []);
+    const fresh = Latex.BUILTIN.filter(t => !known.includes(t.name));
+    if (!fresh.length) return;
+    const empty = !(await listDir(this.app, dir)).files.some(f => /\.tex$/i.test(f));
+    for (const t of empty ? Latex.BUILTIN : fresh) {
+      const path = normalizePath(`${dir}/${t.name}.tex`);
+      if (!(await fileExists(this.app, path))) await writeText(this.app, path, t.text);
     }
     this.settings.templatesWritten = true;
+    this.settings.builtinsWritten = Latex.BUILTIN.map(t => t.name);
     await this.saveSettings();
   }
 
@@ -959,6 +966,10 @@ module.exports = class ArchipelagoPlugin extends Plugin {
       /** Make the PDF from `tex` in the cache of this computer. Nothing is written into the vault. `bib`: entries the folder's .bib
        *  does not have yet (see pendingBib). */
       compile: (tex, bib) => plugin.compileLatex(doc, tex, assets, bib),
+      /** The quick check of an export (no images, no PDF). */
+      check: (tex, bib) => plugin.checkLatex(doc, tex, assets, bib),
+      /** A small Claude model, for the fix pass of an export: { ok, text }. */
+      askAgent: prompt => plugin.askAgent(prompt),
       /** Put a copy of the PDF into the document's folder (only when the user asks: it is a file that sync tools would carry). */
       savePdf: async data => {
         await plugin.ensureDocFolder(doc);
@@ -984,7 +995,7 @@ module.exports = class ArchipelagoPlugin extends Plugin {
       },
       overleaf: url => {
         const o = new Overleaf(plugin, doc, url);
-        return { pull: (tex, choice) => o.pull(tex, assets, choice), push: tex => o.push(tex, assets), lock: () => o.lock(), unlock: () => o.unlock(), rollback: () => o.rollback() };
+        return { pull: (tex, choice) => o.pull(tex, assets, choice), push: tex => o.push(tex, assets), publish: (tex, overwrite) => o.publish(tex, assets, overwrite), lock: () => o.lock(), unlock: () => o.unlock(), rollback: () => o.rollback() };
       },
       overleafUrl: input => overleafGitUrl(input),
       /** The PDF this computer made last time (from the cache), or null. */
@@ -1089,7 +1100,33 @@ module.exports = class ArchipelagoPlugin extends Plugin {
     return run;
   }
 
-  async compileNow(doc, tex, assets, bib) {
+  /** The quick check before an export: one TeX pass with images as empty boxes (graphicx draft) and no PDF (XDV only), in its own
+   *  build folder. Returns what compileNow returns, without the PDF. */
+  checkLatex(doc, tex, assets, bib) {
+    const key = doc.path;
+    this.compiles = this.compiles || new Map();
+    const run = (this.compiles.get(key) || Promise.resolve()).catch(() => {}).then(() => this.compileNow(doc, tex, assets, bib, true));
+    this.compiles.set(key, run);
+    run.finally(() => { if (this.compiles.get(key) === run) this.compiles.delete(key); }).catch(() => {});
+    return run;
+  }
+
+  /** The `claude` program: the setting, else where its installer puts it. */
+  claudeCommand() {
+    const fs = require('fs'), path = require('path'), home = require('os').homedir();
+    if (this.settings.claudeCommand) return this.settings.claudeCommand;
+    for (const p of [path.join(home, '.local', 'bin', 'claude'), '/opt/homebrew/bin/claude', '/usr/local/bin/claude']) { try { if (fs.statSync(p).isFile()) return p; } catch { /* next */ } }
+    return 'claude';
+  }
+
+  /** Ask a small Claude model (no tools, no saved session) and return its answer: { ok, text }. */
+  async askAgent(prompt) {
+    const args = ['-p', prompt, '--model', this.settings.fixModel || 'haiku', '--tools', '', '--output-format', 'text', '--no-session-persistence'];
+    const r = await runTool(this.claudeCommand(), args, require('os').homedir(), {}, 120000);
+    return { ok: r.code === 0, text: r.out };
+  }
+
+  async compileNow(doc, tex, assets, bib, quick = false) {
     const app = this.app, adapter = app.vault.adapter;
     if (typeof adapter.getBasePath !== 'function') return { ok: false, pdf: null, log: '', errors: [], message: 'Compiling needs Obsidian on a computer.' };
     if (!tectonicInstalled()) {
@@ -1097,7 +1134,7 @@ module.exports = class ArchipelagoPlugin extends Plugin {
         message: `To make the PDF, Archipelago downloads its LaTeX engine once: Tectonic ${TECTONIC_VERSION} from GitHub (about 10 to 20 MB).` };
     }
     const fs = require('fs'), path = require('path');
-    const folder = docFolder(doc, this.settings), base = adapter.getBasePath(), build = this.buildDir(doc);
+    const folder = docFolder(doc, this.settings), base = adapter.getBasePath(), build = quick ? path.join(this.buildDir(doc), 'check') : this.buildDir(doc);
     fs.mkdirSync(build, { recursive: true });
     for (const f of ['main.pdf', 'main.log', 'main.xdv']) { try { fs.rmSync(path.join(build, f)); } catch { /* not there */ } }
     const cwd = path.join(base, folder), tdirAbs = path.join(base, archRoot(this.settings), TEMPLATE_DIR), stage = path.join(build, 'stage');
@@ -1118,8 +1155,11 @@ module.exports = class ArchipelagoPlugin extends Plugin {
         fs.writeFileSync(dest, Buffer.from(await adapter.readBinary(src)));
       } catch { /* missing image: the LaTeX has a box and a warning */ }
     }
-    fs.writeFileSync(path.join(build, 'main.tex'), tex.replace(/\\bibliography\{[^}]*\}/, '\\bibliography{apg_refs}'));
+    // quick: images as empty boxes (graphicx draft), no PDF; the option goes on line 1 so error line numbers stay the same
+    const pre = quick ? '\\PassOptionsToPackage{draft}{graphicx}' : '';
+    fs.writeFileSync(path.join(build, 'main.tex'), pre + tex.replace(/\\bibliography\{[^}]*\}/, '\\bibliography{apg_refs}'));
     const args = [path.join(build, 'main.tex'), '--outdir', build, '--keep-logs', '--chatter', 'minimal',
+      ...(quick ? ['--outfmt', 'xdv', '--reruns', '0'] : []),
       '-Z', `search-path=${stage}`, '-Z', `search-path=${cwd}`, '-Z', `search-path=${tdirAbs}`];
     const r = await runTool(tectonicExe(), args, cwd, { TECTONIC_CACHE_DIR: path.join(tectonicHome(), 'cache') }, 900000);
     let log = '';
@@ -1131,6 +1171,7 @@ module.exports = class ArchipelagoPlugin extends Plugin {
     }
     if (r.code !== 0) log += '\n\n---- Tectonic ----\n' + r.out;
     const errors = Latex.logErrors(log, 'main.tex');
+    if (quick) return { ok: r.code === 0 && !errors.length, pdf: null, log, errors, message: r.code !== 0 && !errors.length ? 'LaTeX stopped; see the log.' : '' };
     let pdf = null;
     try { pdf = fs.readFileSync(path.join(build, 'main.pdf')); } catch { /* no output */ }
     if (r.code !== 0 || !pdf) return { ok: false, pdf: null, log, errors, message: errors.length ? '' : 'LaTeX stopped without a PDF; see the log.' };
