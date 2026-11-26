@@ -33,6 +33,77 @@ enum Bullets {
 
 final class ListTextView: NSTextView {
     var onSplit: (() -> Void)?
+    /// The text of a whole heading: a blank line starts a new paragraph (no split into another editor).
+    var blankLines = false
+    /// Citation keys to suggest after `[@` (the .bib files of the document's folder).
+    var citationKeys: (() -> [String])?
+    var citationKeysEmpty: Bool { citationKeys?().isEmpty ?? true }
+
+    /// After `[@` or `; @`: the keys that start with what is typed.
+    override func completions(forPartialWordRange r: NSRange, indexOfSelectedItem i: UnsafeMutablePointer<Int>) -> [String]? {
+        let ns = string as NSString
+        guard r.location > 0, ns.substring(with: NSRange(location: r.location - 1, length: 1)) == "@", let keys = citationKeys?() else {
+            return super.completions(forPartialWordRange: r, indexOfSelectedItem: i)
+        }
+        let typed = ns.substring(with: r).lowercased()
+        return keys.filter { typed.isEmpty || $0.lowercased().hasPrefix(typed) }.sorted()
+    }
+    /// The word being completed may hold the characters of a citation key.
+    override var rangeForUserCompletion: NSRange {
+        let ns = string as NSString, end = selectedRange().location
+        var a = end
+        let ok = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_-:.+/"))
+        while a > 0, let u = Unicode.Scalar(ns.character(at: a - 1)), ok.contains(u) { a -= 1 }
+        if a > 0, ns.substring(with: NSRange(location: a - 1, length: 1)) == "@" { return NSRange(location: a, length: end - a) }
+        return super.rangeForUserCompletion
+    }
+
+    /// Images pasted or dropped here (section editors): they become figure blocks of the heading.
+    var onImages: (([(data: Data?, file: URL?, ext: String)]) -> Void)?
+
+    /// Toggle a text style on the selection (src/richtext.js), one undo step.
+    func applyStyle(_ kind: String, _ arg: String? = nil) {
+        let sel = selectedRange(), md = Bullets.markdown(string)
+        guard sel.length > 0, let r = RichText.toggle(md, sel.location, NSMaxRange(sel), kind, arg), r.text != md else { return }
+        let all = NSRange(location: 0, length: (string as NSString).length), shown = Bullets.display(r.text)
+        guard shouldChangeText(in: all, replacementString: shown) else { return }
+        textStorage?.replaceCharacters(in: all, with: shown)
+        didChangeText()
+        setSelectedRange(NSRange(location: r.s, length: r.e - r.s))
+    }
+
+    override func performKeyEquivalent(with e: NSEvent) -> Bool {
+        guard window?.firstResponder === self, e.modifierFlags.contains(.command) else { return super.performKeyEquivalent(with: e) }
+        let shift = e.modifierFlags.contains(.shift), k = e.charactersIgnoringModifiers?.lowercased()
+        switch (k, shift) {
+        case ("b", false): applyStyle("b"); return true
+        case ("i", false): applyStyle("i"); return true
+        case ("x", true): applyStyle("s"); return true
+        case ("h", true): applyStyle("hl", "yellow"); return true
+        default: return super.performKeyEquivalent(with: e)
+        }
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let m = super.menu(for: event) ?? NSMenu()
+        if selectedRange().length > 0 {
+            let style = NSMenuItem(title: "Style", action: nil, keyEquivalent: "")
+            style.submenu = RichText.menu { [weak self] k, a in self?.applyStyle(k, a) }
+            m.insertItem(style, at: 0)
+            m.insertItem(.separator(), at: 1)
+        }
+        return m
+    }
+
+    override func paste(_ sender: Any?) {
+        if let onImages { let imgs = Store.pasteboardImages(.general); if !imgs.isEmpty { onImages(imgs); return } }
+        super.paste(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if let onImages { let imgs = Store.pasteboardImages(sender.draggingPasteboard); if !imgs.isEmpty { onImages(imgs); return true } }
+        return super.performDragOperation(sender)
+    }
 
     override func setFrameSize(_ s: NSSize) {
         super.setFrameSize(s)
@@ -58,7 +129,7 @@ final class ListTextView: NSTextView {
             }
             return
         }
-        if Markdown.trimmed(line).isEmpty {
+        if Markdown.trimmed(line).isEmpty && !blankLines {
             if NSMaxRange(r) == (string as NSString).length {
                 if r.location > 0 { insertText("", replacementRange: NSRange(location: r.location - 1, length: 1)) }
                 onSplit?()
@@ -86,6 +157,16 @@ struct ParagraphEditor: NSViewRepresentable {
     @Binding var text: String
     let id: UUID
     let store: Store
+    /// One text field for a whole heading (paragraphs split at blank lines), as in the plugin.
+    var section = false
+    /// Pasted or dropped images (section editors).
+    var onImages: (([(data: Data?, file: URL?, ext: String)]) -> Void)? = nil
+
+    /// The text as paragraphs: what is stored for a heading (blank lines between paragraphs collapse to one).
+    static func paragraphs(_ t: String) -> String {
+        t.components(separatedBy: "\n").split(whereSeparator: { Markdown.trimmed($0).isEmpty })
+            .map { $0.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
     static let font: NSFont = {
         let f = NSFont.systemFont(ofSize: 13)
         return NSFont(descriptor: f.fontDescriptor.withDesign(.serif) ?? f.fontDescriptor, size: 13) ?? f
@@ -105,13 +186,19 @@ struct ParagraphEditor: NSViewRepresentable {
         tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
         tv.string = Bullets.display(text)
         tv.onSplit = { [store, id] in store.splitParagraph(after: id) }
+        tv.blankLines = section
+        tv.onImages = onImages
+        tv.citationKeys = { [store] in store.exporter.bibKeys }
         Self.style(tv)
         return tv
     }
 
     func updateNSView(_ tv: ListTextView, context: Context) {
         context.coordinator.parent = self
-        if Bullets.markdown(tv.string) != text {
+        tv.onImages = onImages
+        let shown = Bullets.markdown(tv.string)
+        // a section's field keeps the blank lines being typed: only a change of its paragraphs replaces it
+        if section ? Self.paragraphs(shown) != Self.paragraphs(text) : shown != text {
             tv.string = Bullets.display(text)
             Self.style(tv)
         }
@@ -154,6 +241,27 @@ struct ParagraphEditor: NSViewRepresentable {
             if NSMaxRange(r) <= loc { break }
             loc = NSMaxRange(r)
         }
+        // text styles (src/richtext.js): markers dimmed, styled text shown styled
+        var at = 0
+        for sp in RichText.spans(ts.string) {
+            let r = NSRange(location: at, length: sp.length)
+            at += sp.length
+            guard NSMaxRange(r) <= ns.length else { break }
+            if sp.marker {
+                ts.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: r)
+                // the long HTML tags of colours are folded away (still in the text: the cursor steps over them)
+                if sp.length > 2 { ts.addAttributes([.font: NSFont.systemFont(ofSize: 0.5), .foregroundColor: NSColor.clear], range: r) }
+                continue
+            }
+            var traits: NSFontDescriptor.SymbolicTraits = []
+            if sp.bold { traits.insert(.bold) }
+            if sp.italic || sp.comment { traits.insert(.italic) }
+            if !traits.isEmpty { ts.addAttribute(.font, value: NSFont(descriptor: font.fontDescriptor.withSymbolicTraits(traits), size: font.pointSize) ?? font, range: r) }
+            if sp.strike { ts.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: r) }
+            if let c = sp.color { ts.addAttribute(.foregroundColor, value: c, range: r) }
+            if sp.comment { ts.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: r) }
+            if let b = sp.background { ts.addAttribute(.backgroundColor, value: b.withAlphaComponent(0.6), range: r) }
+        }
         ts.endEditing()
         tv.typingAttributes = [.font: font, .foregroundColor: NSColor.textColor]
         tv.invalidateIntrinsicContentSize()
@@ -164,7 +272,7 @@ struct ParagraphEditor: NSViewRepresentable {
         init(_ p: ParagraphEditor) { parent = p }
 
         func textDidChange(_ n: Notification) {
-            guard let tv = n.object as? NSTextView else { return }
+            guard let tv = n.object as? ListTextView else { return }
             // "- " or "* " typed at a line start becomes a bullet.
             let shown = Bullets.display(Bullets.markdown(tv.string.replacingOccurrences(of: "\n* ", with: "\n- ")))
             if shown != tv.string, shown.count == tv.string.count {
@@ -174,6 +282,11 @@ struct ParagraphEditor: NSViewRepresentable {
             }
             ParagraphEditor.style(tv)
             parent.text = Bullets.markdown(tv.string)
+            // `[@` or `; @` just typed: suggest citation keys
+            let at = tv.selectedRange().location, ns = tv.string as NSString
+            if at >= 2, ["[@", " @"].contains(ns.substring(with: NSRange(location: at - 2, length: 2))), !(tv.citationKeysEmpty) {
+                DispatchQueue.main.async { tv.complete(nil) }
+            }
         }
     }
 }

@@ -16,14 +16,18 @@ struct IslandView: View {
         let shape = RoundedRectangle(cornerRadius: 14 * z, style: .continuous)
         let content = column(z)
             .overlay(alignment: .topLeading) {
-                ForEach(groups, id: \.0.id) { g, r in
-                    GroupRegion(store: store, heading: g, hue: hue, z: z)
-                        .frame(width: r.width * z, height: r.height * z)
-                        .offset(x: (r.minX - rect.minX) * z, y: (r.minY - rect.minY) * z)
+                // own top-leading stack: regions of different sizes (nested subsections) must not center on each other
+                ZStack(alignment: .topLeading) {
+                    ForEach(groups, id: \.0.id) { g, r in
+                        GroupRegion(store: store, heading: g, sectionID: section.id, hue: hue, z: z)
+                            .frame(width: r.width * z, height: r.height * z)
+                            .offset(x: (r.minX - rect.minX) * z, y: (r.minY - rect.minY) * z)
+                    }
                 }
             }
         content
             .frame(width: rect.width * z, height: rect.height * z)
+            .opacity(store.isOn(section.id) ? 1 : 0.45)
             .background(Hue.island)
             .clipShape(shape)
             .overlay(shape.stroke(Hue.hairline, lineWidth: 1))
@@ -60,12 +64,25 @@ struct IslandView: View {
                 }
             }
             .font(Paper.serif(15 * z, .semibold))
+            .overlay(alignment: .trailing) {
+                // in the paper or not (front matter `inactive:`, as the plugin keeps it)
+                Toggle("", isOn: Binding(get: { store.isOn(section.id) }, set: { _ in store.toggle(section.id) }))
+                    .toggleStyle(.switch).controlSize(.mini).labelsHidden().scaleEffect(z)
+                    .padding(.trailing, 10 * z)
+                    .help(store.isOn(section.id) ? "In the paper. Switch off to leave it out of Prose and LaTeX." : "Not in the paper. Switch on to put it back.")
+            }
             .padding(.horizontal, 16 * z).frame(height: L.header * z)
             .background(hue.opacity(0.12))
             Spacer(minLength: 0)
-            Button { store.addClaim(to: section.id) } label: {
-                Label("Add claim", systemImage: "plus").font(.system(size: 10 * z))
-                    .frame(maxWidth: .infinity).frame(height: L.addH * z).contentShape(Rectangle())
+            HStack(spacing: 0) {
+                Button { store.addClaim(to: section.id) } label: {
+                    Label("Add claim", systemImage: "plus").font(.system(size: 10 * z))
+                        .frame(maxWidth: .infinity).frame(height: L.addH * z).contentShape(Rectangle())
+                }
+                Button { store.addSubsection(to: section.id, under: nil) } label: {
+                    Label("Add subsection", systemImage: "plus").font(.system(size: 10 * z))
+                        .frame(maxWidth: .infinity).frame(height: L.addH * z).contentShape(Rectangle())
+                }
             }
             .buttonStyle(.plain).foregroundStyle(hue.opacity(0.9))
             .padding(.bottom, (L.pad - 6) * z)
@@ -84,6 +101,7 @@ struct IslandView: View {
 struct GroupRegion: View {
     let store: Store
     let heading: Paragraph
+    let sectionID: UUID
     let hue: Color
     let z: CGFloat
     @StateVar private var draft = ""
@@ -118,9 +136,10 @@ struct GroupRegion: View {
                 .onTapGesture { store.editingGroup = heading.id }
                 .help("Click to rename")
                 .contextMenu {
-                    Button("Rename Group") { store.editingGroup = heading.id }
-                    Button("Ungroup") { store.ungroup(heading.id) }
-                    Button("Delete Group", role: .destructive) { store.ungroup(heading.id) }
+                    Button("Rename Subsection") { store.editingGroup = heading.id }
+                    Button("Add Subsection Inside") { store.addSubsection(to: sectionID, under: heading.id) }
+                    Button("Remove Heading, Keep Contents") { store.ungroup(heading.id) }
+                    Button("Delete Subsection and Contents", role: .destructive) { store.deleteSubsection(heading.id) }
                 }
         }
     }
@@ -203,6 +222,7 @@ struct CardView: View {
         }.onEnded { _ in
             if store.groupDrag != nil { store.endGroupDrag() } else { store.endCardDrag() }
         })
+        .opacity(isBlock && !store.isOn(id) ? 0.45 : 1)
         .contextMenu { menu }
         .overlay { if let para, isBlock { ResizeHandles(store: store, p: para) } }
         .overlay(alignment: .trailing) { port }
@@ -260,6 +280,10 @@ struct CardView: View {
     @ViewBuilder private var menu: some View {
         if store.selection.contains(id), store.canGroup {
             Button("Group") { store.groupSelection() }
+            Divider()
+        }
+        if para?.isBlock == true {
+            Button(store.isOn(id) ? "Leave Out of the Paper" : "Put Back into the Paper") { store.toggle(id) }
             Divider()
         }
         if let para {

@@ -21,6 +21,13 @@ struct ArchipelagoApp: App {
             } else { print("roundtrip OK") }
             exit(out == text ? 0 : 1)
         }
+        // `<app> --mirror-test file.apg`: the Swift mirrors of the structure helpers agree with src/core.js.
+        if let i = args.firstIndex(of: "--mirror-test"), i + 1 < args.count {
+            guard let text = try? String(contentsOfFile: args[i + 1], encoding: .utf8) else { print("cannot read"); exit(2) }
+            exit(MainActor.assumeIsolated { mirrorTest(text) } ? 0 : 1)
+        }
+        // `<app> --ops-test`: the structure operations on test/fixtures/nested.apg (nested subsections, switches).
+        if args.contains("--ops-test") { Task { @MainActor in exit(await opsTest() ? 0 : 1) }; RunLoop.main.run() }
         // `<app> --check file.apg`: print problems worth fixing, exit 1 if there are any.
         if let i = args.firstIndex(of: "--check"), i + 1 < args.count {
             guard let text = try? String(contentsOfFile: args[i + 1], encoding: .utf8) else { print("cannot read"); exit(2) }
@@ -85,6 +92,8 @@ struct ArchipelagoApp: App {
             CommandGroup(before: .toolbar) {
                 Button("Map") { store.setLevel(.map) }.keyboardShortcut("1")
                 Button("Prose") { store.setLevel(.prose) }.keyboardShortcut("2")
+                Button("LaTeX") { store.setLevel(.latex) }.keyboardShortcut("3")
+                Button("PDF") { store.setLevel(.pdf) }.keyboardShortcut("4")
                 Divider()
                 // Zooming only acts on the Map. Levels switch only via the toolbar and Cmd+1 / Cmd+2.
                 Button("Zoom In") { if store.level == .map { store.zoomBy(1.2) } }.keyboardShortcut("=")
@@ -125,3 +134,117 @@ extension UTType {
 /// The CLT toolchain ships no SwiftUIMacros plugin, so `@State` (now a macro in
 /// the macOS 26 SDK) cannot expand. A typealias selects the property wrapper.
 typealias StateVar = SwiftUI.State
+
+/// Compare the Swift structure helpers with the common core on one document (after the plugin's normalizeText).
+@MainActor func mirrorTest(_ text: String) -> Bool {
+    let core = JSCore.shared
+    let f = core.ctx.evaluateScript("""
+        (function (text) {
+          const d = Core.parse(text); Core.normalizeText(d); Core.assignIDs(d);
+          return { text: Core.serialize(d), sections: d.sections.map(s => {
+            const of = Core.groupOf(s);
+            return { of: of.map(g => g ? s.paragraphs.findIndex(p => p.id === g) : -1),
+                     text: [null, ...s.paragraphs.filter(p => Core.kind(p) === 'group')].map(g => Core.getText(s, g ? g.id : '')),
+                     kinds: s.paragraphs.map(p => Core.isText(p) ? 'text' : Core.isCard(p) ? 'card' : Core.kind(p)),
+                     levels: s.paragraphs.map(p => Core.level(p)) };
+          }) };
+        })
+        """)!
+    guard let r = core.fromJS(f.call(withArguments: [text])) as? [String: Any], let norm = r["text"] as? String,
+          let secs = r["sections"] as? [[String: Any]] else { print("JS failed"); return false }
+    let d = Markdown.parse(norm)
+    var bad = 0
+    for (k, s) in d.sections.enumerated() {
+        let js = secs[k], of = s.groupOf.map { g in g.flatMap { id in s.paragraphs.firstIndex { $0.id == id } } ?? -1 }
+        let texts = ([nil] + s.paragraphs.filter { $0.kind == .group }.map { Optional($0.id) }).map { s.text(of: $0) }
+        let kinds = s.paragraphs.map { $0.isText ? "text" : $0.isCard ? "card" : "\($0.kind)" }
+        let levels = s.paragraphs.map { $0.level.map { $0 as Any } ?? NSNull() as Any }
+        func same(_ a: Any?, _ b: Any) -> Bool { (try? JSONSerialization.data(withJSONObject: [a ?? NSNull()])) == (try? JSONSerialization.data(withJSONObject: [b])) }
+        for (name, a, b) in [("groupOf", js["of"], of as Any), ("text", js["text"], texts as Any), ("kinds", js["kinds"], kinds as Any), ("levels", js["levels"], levels as Any)] where !same(a, b) {
+            print("section \(k + 1) \(name) differs:\n  js    \(a ?? "nil")\n  swift \(b)"); bad += 1
+        }
+    }
+    print(bad == 0 ? "mirror OK (\(d.sections.count) sections)" : "\(bad) difference(s)")
+    return bad == 0
+}
+
+@MainActor func opsTest() async -> Bool {
+    let url = JSCore.sourceDir.deletingLastPathComponent().appending(path: "test/fixtures/nested.apg")
+    guard let text = try? String(contentsOf: url, encoding: .utf8) else { print("no fixture"); return false }
+    var fails = 0
+    func ok(_ c: Bool, _ what: String) { print((c ? "  ok   " : "  FAIL ") + what); if !c { fails += 1 } }
+    func fresh() -> Store { let st = Store(); var d = Markdown.parse(text); Markdown.prepare(&d); st.doc = d; st.assignIDs(); return st }
+    func id(_ st: Store, _ cid: String) -> UUID { st.doc.sections[0].paragraphs.first { $0.cid == cid }!.id }
+    func heading(_ st: Store, _ name: String) -> UUID? { st.doc.sections[0].paragraphs.first { $0.kind == .group && $0.groupName == name }?.id }
+    func groupName(_ st: Store, _ cid: String) -> String? {
+        let s = st.doc.sections[0], k = s.paragraphs.firstIndex { $0.cid == cid }!
+        return s.groupOf[k].flatMap { g in s.paragraphs.first { $0.id == g }?.groupName }
+    }
+    func roundtrip(_ st: Store) -> Bool { let t = Markdown.serialize(st.doc); return Markdown.serialize(Markdown.parse(t)) == t }
+
+    var st = fresh()
+    st.ungroup(heading(st, "Projection step")!)
+    ok(groupName(st, "c6") == "Formulation" && groupName(st, "c10") == "Box constraints" && groupName(st, "c8") == nil, "ungroup: the claims go to the parent, a nested subsection stays")
+    ok(roundtrip(st), "ungroup: the file reads back the same")
+
+    st = fresh()
+    st.deleteSubsection(heading(st, "Projection step")!)
+    ok(heading(st, "Box constraints") == nil && !st.doc.sections[0].paragraphs.contains { $0.cid == "c6" || $0.cid == "c10" } && groupName(st, "c7") == "Formulation", "delete: the subsection goes with what is in it")
+
+    st = fresh()
+    st.addSubsection(to: st.doc.sections[0].id, under: heading(st, "Formulation"))
+    let added = st.doc.sections[0].paragraphs.first { $0.groupName == "New subsection" }
+    ok(added?.level == 3 && groupName(st, "c8") == nil, "add subsection: one level down, at the end of its parent")
+
+    st = fresh()
+    st.addClaim(to: st.doc.sections[0].id, under: heading(st, "Formulation"))
+    let nc = st.doc.sections[0].paragraphs.first { $0.claim == "New claim" }!.cid
+    ok(groupName(st, nc) == "Formulation", "add claim: in the subsection it was added to")
+
+    st = fresh()
+    st.selection = [id(st, "c1"), id(st, "c7")]
+    st.groupSelection()
+    ok(groupName(st, "c1") == "Untitled subsection" && groupName(st, "c7") == "Untitled subsection" && groupName(st, "c8") == nil
+       && st.doc.sections[0].paragraphs.first { $0.groupName == "Untitled subsection" }?.level == 3, "Cmd+G inside a subsection: a subsection one level down")
+    ok(roundtrip(st), "Cmd+G: the file reads back the same")
+
+    st = fresh()
+    st.toggle(st.doc.sections[0].id)
+    ok(st.exporter.front("inactive") == "s3" && st.plan.sectionsOff.contains(st.doc.sections[0].id), "switch off an island: kept as inactive: s3")
+    st.exporter.makeTex()
+    ok(!st.exporter.tex.contains("Formulation"), "an island that is off is not in the LaTeX")
+    st.toggle(st.doc.sections[0].id)
+    ok(st.exporter.front("inactive").isEmpty, "switch it on again")
+    // images pasted into Prose: a file in figures/, a figure block in the heading that has the focus
+    st = fresh()
+    let tmp = FileManager.default.temporaryDirectory.appending(path: "apg-ops-\(UUID().uuidString)")
+    try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+    st.url = tmp.appending(path: "nested.apg")
+    let png = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!.representation(using: .png, properties: [:])!
+    st.addImages([(png, nil, "png")], to: st.doc.sections[0].id, under: heading(st, "Projection step"))
+    let fig = st.doc.sections[0].paragraphs.first { $0.kind == .figure }
+    let rel = fig?.figure?.path ?? ""
+    ok(rel.hasPrefix("figures/Pasted image") && FileManager.default.fileExists(atPath: tmp.appending(path: rel).path) && fig.map { groupName(st, $0.cid) } == "Projection step",
+       "pasted image: saved in figures/, a figure block of the heading")
+    st.exporter.makeTex()
+    ok(st.exporter.tex.contains("\\includegraphics") && st.exporter.tex.contains(rel), "the figure is in the LaTeX")
+    // a style on a selection (src/richtext.js)
+    let r = RichText.toggle("hello world", 0, 5, "b")
+    ok(r?.text == "**hello** world" && RichText.toggle("hello world", 6, 11, "color", "red")?.text == "hello <span style=\"color:#e03131\">world</span>", "styles are the plugin's Markdown")
+    // citations: keys from the .bib of the folder, unknown ones warned about, the bibliography compiles
+    try? "@article{smith2020,\n  author = {Smith, Ann},\n  title = {A Paper},\n  journal = {J},\n  year = {2020}\n}\n".write(to: tmp.appending(path: "refs.bib"), atomically: true, encoding: .utf8)
+    if let (si, pi) = st.locate(st.doc.sections[0].paragraphs.first { $0.isText && $0.text.hasPrefix("Text of c6") }!.id) {
+        st.doc.sections[si].paragraphs[pi].text = "Text of c6, see [@smith2020] and [@nokey]."
+    }
+    st.exporter.makeTex()
+    ok(st.exporter.bibKeys == ["smith2020"], "citation keys come from the .bib of the folder")
+    ok(st.exporter.warnings.contains { $0.contains("nokey") } && !st.exporter.warnings.contains { $0.contains("smith2020") }, "an unknown key is warned about")
+    ok(st.exporter.tex.contains("\\cite{smith2020}") && st.exporter.tex.contains("\\bibliography{refs}"), "the citation and the bibliography are in the LaTeX")
+    let compiled = await st.exporter.compile(st.exporter.tex, quick: false)
+    ok(compiled && (st.exporter.pdf?.count ?? 0) > 1000 && !st.exporter.log.contains("Citation `smith2020' undefined"), "the paper with its bibliography compiles, smith2020 resolved (\(st.exporter.errors.map(\.text)))")
+    // the way back: an edit of the LaTeX view goes into the note
+    let edited = st.exporter.tex.replacingOccurrences(of: "Text of c1.", with: "Text of c1, edited in the LaTeX view.")
+    ok(st.exporter.apply(edited) && st.doc.sections[0].text(of: heading(st, "Formulation")).contains("edited in the LaTeX view"), "Apply: the edit is in the note (\(st.exporter.report.map(\.text)))")
+    print(fails == 0 ? "ops OK" : "\(fails) failed")
+    return fails == 0
+}

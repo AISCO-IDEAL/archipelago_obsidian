@@ -185,6 +185,19 @@ struct MapView: View {
                     if let k = store.selectedLink { store.removeLink(k); return nil }
                     if !store.selection.isEmpty { store.deleteSelection(); return nil }
                 }
+                // Cmd+V with an image on the clipboard: a figure where the pointer is (else the middle of the view)
+                if e.modifierFlags.contains(.command), e.charactersIgnoringModifiers == "v" {
+                    let imgs = Store.pasteboardImages(.general)
+                    if !imgs.isEmpty {
+                        let c = store.toWorld(store.pointer ?? CGPoint(x: store.viewport.width / 2, y: store.viewport.height / 2))
+                        for (k, it) in imgs.enumerated() {
+                            if let r = store.importImage(data: it.data, file: it.file, ext: it.ext) {
+                                store.addBlock(claim: "What \(r.name) shows", text: "![\(r.name)](\(r.rel))", at: CGPoint(x: c.x + CGFloat(k) * 30, y: c.y + CGFloat(k) * 30))
+                            }
+                        }
+                        return nil
+                    }
+                }
                 if e.modifierFlags.contains(.command), e.charactersIgnoringModifiers == "a" {
                     store.selectAll()
                     return nil

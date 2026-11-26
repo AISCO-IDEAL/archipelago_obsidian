@@ -3,9 +3,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum Level: Int, CaseIterable, Identifiable {
-    case map, prose
+    case map, prose, latex, pdf
     var id: Int { rawValue }
-    var name: String { self == .map ? "Map" : "Prose" }
+    var name: String { ["Map", "Prose", "LaTeX", "PDF"][rawValue] }
 }
 
 /// Map geometry in world points.
@@ -35,6 +35,8 @@ final class Store {
     var isImport = false
     @ObservationIgnored private var askedToSave = false
     var level: Level = .map
+    /// LaTeX, PDF and the export to Overleaf (Exporter.swift).
+    @ObservationIgnored lazy var exporter = Exporter(store: self)
     var showImporter = false
     var status = ""
     // Map view state. Everything the noodle Canvas needs lives here, so it redraws every drag frame.
@@ -119,6 +121,24 @@ final class Store {
         }
         startZoom = arg("--zoom").flatMap(Double.init).map { CGFloat($0) }
         if args.contains("--ghost") { templateDrag = (.section, CGPoint(x: 600, y: 400)) }
+        // `--file f.apg --export-test`: run Export without questions (Overwrite = yes), print what happened, quit.
+        if args.contains("--export-test") {
+            Ask.auto = true
+            Task {
+                try? await Task.sleep(for: .seconds(1))
+                let t0 = Date()
+                await exporter.export()
+                print("status: \(status)")
+                print("level: \(level.name)  seconds: \(String(format: "%.1f", Date().timeIntervalSince(t0)))")
+                for e in exporter.errors { print("error: line \(e.line): \(e.text)") }
+                for f in exporter.lastFixes { print("fixed: \(f.old) -> \(f.new)") }
+                print("pdf bytes: \(exporter.pdf?.count ?? 0)")
+                if let snap = arg("--snapshot") { Self.snapshot(to: snap) }
+                fflush(stdout)
+                exit(0)
+            }
+            return
+        }
         if let snap = arg("--snapshot") {
             snapshotting = true
             Task {
@@ -146,7 +166,7 @@ final class Store {
             undoStack = []
             redoStack = []
             var d = Markdown.parse(text)
-            _ = Markdown.repair(&d)
+            Markdown.prepare(&d)
             doc = d
             self.url = url
             isUntitled = false
@@ -158,6 +178,7 @@ final class Store {
             autoLayout()
             needsFit = true
             noteRecent(url)
+            docChanged()   // what opening changed (ids, the one-text-per-heading form) is saved by the next autosave
         } catch {
             status = "Could not open \(url.lastPathComponent)"
         }
@@ -201,6 +222,28 @@ final class Store {
         selection = []
         level = .map
         needsFit = true
+        // the paper's LaTeX template first (the LaTeX level changes it later)
+        let names = exporter.templates.map(\.name)
+        if names.count > 1, !CommandLine.arguments.contains("--new"),
+           let t = Ask.choose("New paper", "Which LaTeX template? You can change it later in the LaTeX view.", names) {
+            exporter.setFront("latex", t)
+            undoStack = []
+        }
+    }
+
+    /// Replace the whole text (the fix pass of an export): one undo step, ids and selection kept where they survive.
+    func replaceText(_ text: String) {
+        breakUndo = true
+        var d = Markdown.parse(text)
+        Markdown.prepare(&d)
+        let ids = Dictionary(doc.sections.flatMap { s in s.paragraphs.filter { !$0.cid.isEmpty }.map { ($0.cid, $0.id) } }, uniquingKeysWith: { a, _ in a })
+        let sids = Dictionary(doc.sections.filter { !$0.sid.isEmpty }.map { ($0.sid, $0.id) }, uniquingKeysWith: { a, _ in a })
+        for si in d.sections.indices {
+            if let id = sids[d.sections[si].sid] { d.sections[si].id = id }
+            for pi in d.sections[si].paragraphs.indices { if let id = ids[d.sections[si].paragraphs[pi].cid] { d.sections[si].paragraphs[pi].id = id } }
+        }
+        doc = d
+        breakUndo = true
     }
 
     func docChanged() {
@@ -340,32 +383,39 @@ final class Store {
         var r = IslandLayout()
         let o = islandOrigin(s)
         var y = o.y + L.header
-        var open: (id: UUID, top: CGFloat, empty: Bool)?
+        // open subsections, outermost first; a region nested at depth d is inset 2*(d-1) steps more than one at depth 1
+        var open: [(id: UUID, level: Int, top: CGFloat, empty: Bool)] = []
         func close() {
-            guard let g = open else { return }
+            guard let g = open.popLast() else { return }
+            let d = CGFloat(open.count)   // depth - 1
             let bottom = g.empty ? g.top + L.groupHeader + L.groupEmpty : y - L.gap + L.groupBottom
-            r.groups.append((g.id, CGRect(x: o.x + L.pad - L.groupInset, y: g.top, width: L.cardW + 2 * L.groupInset, height: bottom - g.top)))
+            r.groups.append((g.id, CGRect(x: o.x + L.pad - L.groupInset + d * 2 * L.groupInset, y: g.top,
+                                          width: L.cardW + 2 * L.groupInset - d * 4 * L.groupInset, height: bottom - g.top)))
             y = bottom + L.gap
-            open = nil
+            if !open.isEmpty { open[open.count - 1].empty = false }
         }
         for p in s.paragraphs {
             switch p.kind {
             case .group:
-                close()
-                open = (p.id, y, true)
+                let l = p.level ?? 2
+                while let g = open.last, g.level >= l { close() }
+                if !open.isEmpty { open[open.count - 1].empty = false }
+                open.append((p.id, l, y, true))
                 y += L.groupHeader
             case .groupEnd:
-                close()
-            case .prose:
-                let inset = open == nil ? 0 : L.groupInset
+                let l = p.level ?? 2
+                while let g = open.last, g.level >= l { close() }
+            case .prose where p.isCard:
+                let inset = open.isEmpty ? 0 : L.groupInset * CGFloat(2 * open.count - 1)
                 r.cards[p.id] = CGRect(x: o.x + L.pad + inset, y: y, width: L.cardW - 2 * inset, height: height(p.id))
                 y += height(p.id) + L.gap
-                open?.empty = false
+                if !open.isEmpty { open[open.count - 1].empty = false }
             default:
                 break
             }
         }
-        close()
+        while !open.isEmpty { close() }
+        r.groups.sort { $0.rect.width > $1.rect.width }   // outer regions first, so nested ones draw on top
         r.height = y - o.y + L.addH + L.pad
         return r
     }
@@ -515,7 +565,7 @@ final class Store {
     func slot(in sid: UUID, atY y: CGFloat, excluding id: UUID) -> Slot {
         guard let si = sectionIndex(sid) else { return .end }
         let s = doc.sections[si], lay = layout(s), of = s.groupOf
-        if let g = lay.groups.first(where: { $0.rect.minY <= y && y <= $0.rect.maxY }) {
+        if let g = lay.groups.filter({ $0.rect.minY <= y && y <= $0.rect.maxY }).min(by: { $0.rect.width < $1.rect.width }) {   // the innermost
             let member = s.paragraphs.indices.first { k in
                 let p = s.paragraphs[k]
                 return p.isCard && p.id != id && of[k] == g.id && (lay.cards[p.id].map { $0.midY > y } ?? false)
@@ -523,8 +573,9 @@ final class Store {
             return member.map { .before(s.paragraphs[$0].id, group: g.id) } ?? .endOfGroup(g.id)
         }
         var entries: [(UUID, CGFloat)] = []
+        let path = s.pathOf
         for (k, p) in s.paragraphs.enumerated() where p.id != id {
-            if p.kind == .group, let r = lay.groups.first(where: { $0.id == p.id }) { entries.append((p.id, r.rect.midY)) }
+            if p.kind == .group, path[k].count == 1, let r = lay.groups.first(where: { $0.id == p.id }) { entries.append((p.id, r.rect.midY)) }
             if p.isCard, of[k] == nil, let r = lay.cards[p.id] { entries.append((p.id, r.midY)) }
         }
         return entries.first { $0.1 > y }.map { .before($0.0, group: nil) } ?? .end
@@ -537,7 +588,7 @@ final class Store {
         var idx: Int, want: UUID?
         switch slot {
         case .before(let a, let g): idx = s.paragraphs.firstIndex { $0.id == a } ?? s.paragraphs.count; want = g
-        case .endOfGroup(let g): idx = s.endOfGroup(g) ?? s.paragraphs.count; want = g
+        case .endOfGroup(let g): idx = unitEnd(s, g); want = g   // after its own claims, before nested subsections
         case .end: idx = s.paragraphs.count; want = nil
         }
         var items = [p]
@@ -709,8 +760,8 @@ final class Store {
 
     var canGroup: Bool { groupableSelection() != nil }
 
-    /// Cmd+G: a new group at the first selected card, holding the selected cards in order. Groups do
-    /// not nest, so when that card is already in a group, the new group starts right after it.
+    /// Cmd+G: a new subsection at the first selected card, holding the selected cards in order, one level below the
+    /// subsection that card is in (at the deepest level, 5, it starts right after that subsection instead).
     func groupSelection() {
         guard let (si, idxs) = groupableSelection() else {
             if !selection.isEmpty { status = "Select two or more claims of one island to group them" }
@@ -719,12 +770,15 @@ final class Store {
         act {
             var s = doc.sections[si]
             let outer = s.groupOf[idxs[0]], first = idxs[0]
+            let outerLevel = outer.flatMap { g in s.paragraphs.first { $0.id == g }?.level } ?? 1
             let moved = idxs.map { s.paragraphs[$0] }
             for k in idxs.reversed() { s.paragraphs.remove(at: k) }
-            let heading = Paragraph(text: "## Untitled group")
-            let at = outer.flatMap { s.endOfGroup($0) } ?? first
-            // An end marker keeps the cards that followed the first selected one out of the new group.
-            let tail = outer == nil ? [Paragraph(text: Markdown.endGroup)] : []
+            let nest = outerLevel < 5
+            let lvl = nest ? outerLevel + 1 : outerLevel
+            let heading = Paragraph(text: String(repeating: "#", count: lvl) + " Untitled subsection")
+            let at = nest ? min(first, s.paragraphs.count) : (outer.flatMap { s.endOfGroup($0) } ?? first)
+            // An end marker of its level keeps the cards that followed the first selected one out of the new subsection.
+            let tail = [Paragraph(text: Markdown.endMarker(lvl))]
             s.paragraphs.insert(contentsOf: [heading] + moved + tail, at: at)
             s.normalizeGroups()
             doc.sections[si] = s
@@ -739,8 +793,11 @@ final class Store {
     private func removeGroup(_ gid: UUID) {
         guard let (si, pi) = locate(gid), doc.sections[si].paragraphs[pi].kind == .group else { return }
         var s = doc.sections[si]
-        // Without a heading the cards would join the group before; an end marker stops that.
-        if s.group(at: pi) != nil { s.paragraphs[pi] = Paragraph(text: Markdown.endGroup) } else { s.paragraphs.remove(at: pi) }
+        // Without a heading the cards would join an open subsection of the same level or deeper before it; an end marker of
+        // its level stops that, so they belong to the parent.
+        let l = s.paragraphs[pi].level ?? 2
+        let before = s.group(at: pi).flatMap { g in s.paragraphs.first { $0.id == g }?.level } ?? 1
+        if before >= l { s.paragraphs[pi] = Paragraph(text: Markdown.endMarker(l)) } else { s.paragraphs.remove(at: pi) }
         s.normalizeGroups()
         doc.sections[si] = s
         if editingGroup == gid { editingGroup = nil }

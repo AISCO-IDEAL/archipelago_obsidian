@@ -19,8 +19,12 @@ struct ContentView: View {
                 WelcomeView(store: store)
             } else if store.level == .map {
                 MapView(store: store).transition(.opacity)
-            } else {
+            } else if store.level == .prose {
                 ProseView(store: store).transition(.opacity)
+            } else if store.level == .latex {
+                LatexPane(store: store).transition(.opacity)
+            } else {
+                PdfPane(store: store).transition(.opacity)
             }
         }
         .preferredColorScheme(CommandLine.arguments.contains("--light") ? .light : nil)
@@ -34,7 +38,7 @@ struct ContentView: View {
                         ForEach(Level.allCases) { Text($0.name).tag($0) }
                     }
                     .pickerStyle(.segmented)
-                    .frame(width: 180)
+                    .frame(width: 300)
                 }
             }
             ToolbarItemGroup(placement: .automatic) {
@@ -42,7 +46,8 @@ struct ContentView: View {
                     Button { store.fitAll() } label: { Label("Fit All", systemImage: "arrow.up.left.and.arrow.down.right") }
                         .help("Fit all (Cmd+0)")
                 }
-                if !store.status.isEmpty { Text(store.status).font(.caption).foregroundStyle(.secondary) }
+                if !store.status.isEmpty { Text(store.status).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                if hasDoc { ExportButtons(store: store) }
             }
         }
         .fileImporter(isPresented: $store.showImporter, allowedContentTypes: [.archipelagoDoc, .markdownFile, .plainText]) { r in
@@ -104,107 +109,12 @@ struct RecentRow: View {
 
 // MARK: Prose
 
-struct ProseView: View {
-    @Bindable var store: Store
-    @StateVar private var highlight: UUID?
-    static let margin: CGFloat = 200, gutter: CGFloat = 22
-
-    var body: some View {
-        // cid -> (paragraph, section index), for dependency dots.
-        var deps: [String: (UUID, Int)] = [:]
-        for (i, s) in store.doc.sections.enumerated() { for p in s.paragraphs where !p.cid.isEmpty { deps[p.cid] = (p.id, i) } }
-        return ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    VStack(spacing: 8) {
-                        TextField("Untitled paper", text: $store.doc.title, axis: .vertical)
-                            .textFieldStyle(.plain).font(Paper.serif(26, .semibold))
-                        TextField("One sentence for the whole paper", text: $store.doc.thesis, axis: .vertical)
-                            .textFieldStyle(.plain).font(Paper.serif(14)).italic().foregroundStyle(.secondary)
-                    }
-                    .multilineTextAlignment(.center)
-                    .padding(.leading, Self.margin + Self.gutter).padding(.bottom, 24)
-                    ForEach(Array($store.doc.sections.enumerated()), id: \.element.id) { i, $s in
-                        HStack(alignment: .center, spacing: 10) {
-                            RoundedRectangle(cornerRadius: 2).fill(Hue.of(i)).frame(width: 3, height: 20)
-                            TextField("Section title", text: $s.title).textFieldStyle(.plain)
-                        }
-                        .font(Paper.serif(17, .semibold))
-                        .padding(.leading, Self.margin + Self.gutter - 14)
-                        .padding(.top, 26).padding(.bottom, 8)
-                        .id(s.id)
-                        let of = s.groupOf
-                        ForEach(Array($s.paragraphs.enumerated()), id: \.element.id) { k, $p in
-                            if p.kind == .group {
-                                GroupHeading(p: $p, hue: Hue.of(i)).id(p.id)
-                            } else if p.kind == .groupEnd {
-                                Color.clear.frame(height: 0)
-                            } else {
-                                HStack(alignment: .top, spacing: Self.gutter) {
-                                    MarginNote(p: $p, hue: Hue.of(i), deps: deps, highlight: $highlight) { id in
-                                        withAnimation { proxy.scrollTo(id, anchor: .center) }
-                                    }
-                                    ProseBlock(store: store, sectionID: s.id, p: $p)
-                                }
-                                .padding(.vertical, 3)
-                                .background(RoundedRectangle(cornerRadius: 6)
-                                    .fill(highlight == p.id ? Hue.of(i).opacity(0.12) : .clear)
-                                    .padding(.leading, Self.margin + Self.gutter - 8).padding(.trailing, -8))
-                                .padding(.bottom, 9)
-                                .background(alignment: .leading) { if of[k] != nil { GroupRail(hue: Hue.of(i)) } }
-                                .id(p.id)
-                            }
-                        }
-                    }
-                }
-                .frame(maxWidth: 640 + Self.margin + Self.gutter, alignment: .leading)
-                .padding(.leading, 36).padding(.trailing, 72).padding(.vertical, 64)
-                .background(RoundedRectangle(cornerRadius: 2).fill(Hue.paper).shadow(color: .black.opacity(0.06), radius: 12, y: 2))
-                .padding(.vertical, 36).padding(.horizontal, 24)
-                .frame(maxWidth: .infinity)
-            }
-            .task {
-                // Editors pull the scroll view while laying out; jump once they settle.
-                try? await Task.sleep(for: .milliseconds(200))
-                if let id = store.lastSection { proxy.scrollTo(id, anchor: .top) }
-            }
-        }
-        .background(Paper.surround)
-    }
-}
-
 /// The thin bar down the left margin beside every paragraph of a claim group.
 struct GroupRail: View {
     let hue: Color
     var body: some View {
         // Opaque and overlapping its neighbours by a point, so row segments join without seams.
         Rectangle().fill(hue.mix(with: Hue.paper, by: 0.45)).frame(width: 2).padding(.vertical, -0.5).padding(.leading, 2)
-    }
-}
-
-/// A `## Group` heading in Prose: the group name in small caps at the top of the rail in the
-/// margin, and as a subsection title beside a thinner bar in the section's hue. Both are editable.
-struct GroupHeading: View {
-    @Binding var p: Paragraph
-    let hue: Color
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 0) {
-            TextField("group", text: $p.groupName)
-                .textFieldStyle(.plain)
-                .font(.system(size: 10, weight: .semibold).smallCaps())
-                .tracking(0.6)
-                .foregroundStyle(hue.opacity(0.9))
-                .padding(.leading, 12)
-                .frame(width: ProseView.margin + ProseView.gutter - 14, alignment: .leading)
-            RoundedRectangle(cornerRadius: 1).fill(hue.opacity(0.8)).frame(width: 2, height: 15)
-                .padding(.leading, 0.5).padding(.trailing, 10.5)
-            TextField("Group title", text: $p.groupName).textFieldStyle(.plain)
-                .font(Paper.serif(14, .semibold))
-        }
-        .padding(.top, 4).padding(.bottom, 12)
-        .background(alignment: .leading) { GroupRail(hue: hue) }
-        .padding(.top, 8)
     }
 }
 

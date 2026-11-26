@@ -42,6 +42,9 @@ cp "$BIN" "$APP/Contents/MacOS/$APP_NAME"
 cp "$ICNS" "$APP/Contents/Resources/$APP_NAME.icns"
 cp Samples/example.apg "$APP/Contents/Resources/example.apg"
 cp -R Samples/figures "$APP/Contents/Resources/figures"
+# The common core (shared with the Obsidian plugin), run by JavaScriptCore.
+mkdir -p "$APP/Contents/Resources/core"
+cp ../src/core.js ../src/richtext.js ../src/latex.js ../src/fromlatex.js "$APP/Contents/Resources/core/"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
