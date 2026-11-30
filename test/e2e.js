@@ -514,7 +514,7 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
       await key('Enter'); await key('Enter');
       await type('Its text.');
       await settle();
-      ok(/<!-- claim: Added in Prose \| id=c\d+ -->\n/.test(texDisk()) && /\n\nIts text\.\n/.test(texDisk()), 'it is saved as a claim, and the text as a paragraph of the section without one', texDisk().match(/<!-- claim: Added[^\n]*\n[^\n]*/));
+      ok(/<!-- claim: Added in Prose \| id=c[a-z0-9]+ -->\n/.test(texDisk()) && /\n\nIts text\.\n/.test(texDisk()), 'it is saved as a claim, and the text as a paragraph of the section without one', texDisk().match(/<!-- claim: Added[^\n]*\n[^\n]*/));
       ok(texDisk().indexOf('Added in Prose') < texDisk().indexOf('# Related Work') && texDisk().indexOf('Added in Prose') > texDisk().indexOf('shdfjkhsdjkfhj'), 'at the end of the section it was added to');
       const c1i = await ev('T.ui().S.doc.sections[0].paragraphs.findIndex(p => p.cid === "c1")');
       await ev(`(() => { const b = T.q('.mnote[data-id="' + T.para("c1").id + '"] .padd-after[title="New claim below"]'); b.click(); })()`);
@@ -1054,7 +1054,7 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
       await ev('T.ui().shadow.activeElement.select()');
       await type('First step'); await key('Enter');
       await settle();
-      ok(/^## Plan\n[^]*<!-- claim: First step \| id=c\d+ -->/m.test(nestDisk()), 'the + of a subsection adds a claim to it', nestDisk().match(/## Plan[^]{0,200}/));
+      ok(/^## Plan\n[^]*<!-- claim: First step \| id=c[a-z0-9]+ -->/m.test(nestDisk()), 'the + of a subsection adds a claim to it', nestDisk().match(/## Plan[^]{0,200}/));
       await ev(`T.qa('.region').find(r => r.querySelector('.glabel') && r.querySelector('.glabel').textContent === 'Plan').querySelectorAll('.gtools button')[1].click()`);
       await waitFor('T.ui().S.editingGroup !== null');
       await key('Enter');
@@ -1175,7 +1175,8 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
     ok(await U('S.status').then(s => /Merged|Saved/.test(s)), 'status mentions the merge or the save', await U('S.status'));
     await shot('06-merged');
 
-    // 3. LiveSync resolved a conflict by "newer file wins": our saved edit disappeared from the file
+    // 3. A file without our saved edit while nothing is unsaved: taken as it is, as in Obsidian's editor (the sync tool, which has
+    //    our edit, brings it back; "newer file wins" is off in the settings we ask for)
     await ev('T.para("c1")');   // keep reference alive
     c = await ev('T.card("Gradient-based shape")');
     await click(c.x, c.y); await click(c.x, c.y);
@@ -1186,9 +1187,8 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
     const theirsOnly = merged.replace('Planar profiles only.', 'Planar profiles, again.');
     fs.writeFileSync(file, theirsOnly);   // the other side's file, which never had my edit
     await sleep(1500);
-    ok(await U('S.doc.sections[0].paragraphs.some(p => p.claim === "Saved by me")'), 'my edit survives in the view when the file lost it');
-    await settle();
-    ok(disk().includes('Saved by me') && disk().includes('Planar profiles, again.'), 'and is written again next to their change');
+    ok(await U('S.doc.sections.flatMap(s => s.paragraphs).some(p => p.text === "Planar profiles, again.")'), 'the file is taken as it is');
+    ok(!(await ev('T.ui().hasConflict()')), 'and nothing is asked');
 
     // 4. the same claim changed on both sides: a decision is needed
     await ev('app.plugins.plugins.archipelago.settings.autosaveSeconds = 6');
@@ -1230,6 +1230,52 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
     await ev('app.plugins.plugins.archipelago.settings.autosaveSeconds = 0.5');
     await ev('T.ui().saveNow()'); await sleep(900);
     ok(Core.check(disk()).length === 0, 'the saved file passes --check', Core.check(disk()));
+
+    console.log('the caret stays in Prose when text arrives from elsewhere');
+    {
+      fs.writeFileSync(file, original); await settle();
+      await openDoc(DOC);
+      await ev('T.ui().setLevel("prose")');
+      await waitFor('!!T.q("#prose")');
+      const active = () => ev(`(() => { const a = T.ui().shadow.activeElement; return a ? { tag: a.tagName, key: a.dataset && a.dataset.key, s: a.selectionStart, next: a.value && a.value.slice(a.selectionStart, a.selectionStart + 5), len: a.value && a.value.length } : null; })()`);
+      const arrived = txt => waitFor(`T.ui().S.doc.sections.flatMap(s => s.paragraphs).some(p => ((p.text || "") + (p.claim || "")).includes(${JSON.stringify(txt)}))`);
+      // a text under a subsection heading (its field is told by the heading, which has no id in the file)
+      const g = await ev(`T.qa('.pedit').map((t, i) => ({ i, key: t.dataset.key })).find(x => !T.ui().S.doc.sections.some(s => 'text:' + s.id === x.key))`);
+      ok(!!g, 'a text field under a subsection heading exists');
+      await ev(`T.qa('.pedit')[${g.i}].scrollIntoView({ block: 'center' })`); await sleep(300);
+      let gb = await ev(`T.box(T.qa('.pedit')[${g.i}])`);
+      await click(gb.x, gb.y);
+      await ev(`(() => { const t = T.qa('.pedit')[${g.i}]; t.setSelectionRange(t.value.length, t.value.length); })()`);
+      await type(' typed here');
+      fs.writeFileSync(file, disk().replace('Classical results bound this deviation', 'Classical results, said Carol, bound this deviation'));
+      ok(await arrived('said Carol'), 'a change from elsewhere arrives while the field has the focus');
+      await sleep(300);
+      let a = await active();
+      ok(a && a.tag === 'TEXTAREA' && a.key === g.key, 'the subsection\'s text field keeps the focus (and its key) after the merge', a);
+      await type(' and goes on');
+      ok(await ev(`T.qa('.pedit')[${g.i}].value.endsWith('typed here and goes on')`), 'and typing goes on at the caret');
+      // a caret in the middle moves with text that changed before it, in the same field
+      const bi = await ev(`T.qa('.pedit').findIndex(t => t.value.includes('A signed distance function maps'))`);
+      await sleep(1500);   // the save of the typing above
+      await ev(`T.qa('.pedit')[${bi}].scrollIntoView({ block: 'center' })`); await sleep(300);
+      await ev(`(() => { const t = T.qa('.pedit')[${bi}]; t.focus(); const i = t.value.indexOf('Point containment'); t.setSelectionRange(i, i); })()`);
+      const before = await active();
+      fs.writeFileSync(file, disk().replace('A signed distance function maps every point in space to its distance from the surface, negative inside and positive outside.', 'An SDF.'));
+      ok(await arrived('An SDF.'), 'a change earlier in the same field arrives');
+      await sleep(300);
+      a = await active();
+      ok(a && a.next === 'Point' && a.len < before.len && a.s < before.s, 'the caret stays in front of the same word when text before it gets shorter', { before, a });
+      // the titles have their caret back too
+      await ev(`(() => { const t = T.q('.sechead input'); t.focus(); t.setSelectionRange(2, 2); })()`);
+      fs.writeFileSync(file, disk().replace('Clearance and containment are pointwise queries on the field.', 'Clearance, said Dan, is pointwise.'));
+      ok(await arrived('Clearance, said Dan'), 'another change arrives');
+      await sleep(800);
+      a = await active();
+      ok(a && a.tag === 'INPUT' && /^stitle:/.test(a.key), 'a section title keeps the caret after a merge', a);
+      await ev('T.ui().setLevel("map")');
+      fs.writeFileSync(file, original); await settle();
+      await openDoc(DOC);
+    }
 
     console.log('documents');
     await ev('app.commands.executeCommandById("archipelago:new-document")');
@@ -1378,7 +1424,7 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
     ok(await waitFor('T.ui().S.doc.sections.flatMap(s => s.paragraphs).some(p => p.claim === "Edited by the other device")'), 'a change that grew from our saved file arrives');
     await settle();
     ok(await U('S.doc.sections.flatMap(s => s.paragraphs).filter(p => p.claim === "Added and saved").length') === 1 && (disk().match(/Added and saved/g) || []).length === 1, 'and the claim is there once, not twice', { inDoc: await U('S.doc.sections.flatMap(s => s.paragraphs).filter(p => p.claim === "Added and saved").map(p => p.cid)'), onDisk: (disk().match(/.*Added and saved.*/g) || []), status: await U('S.status') });
-    // LiveSync brings back a version we wrote a moment ago (as it does while one types): no question, ours is written again
+    // A version we wrote a moment ago comes back (nothing unsaved): taken, nothing is asked. LiveSync has our newest and passes it on.
     await editClaimTo('We evaluate on a bracket', 'Echo, first save');
     await settle();
     const echo = disk();
@@ -1390,8 +1436,8 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
     await sleep(1500);
     ok(!(await ev('T.ui().hasConflict()')), 'the first version coming back asks nothing', await ev('T.ui().hasConflict() && T.q("#overlay").textContent.slice(0, 200)'));
     await settle();
-    ok(await U('S.doc.sections.flatMap(s => s.paragraphs).some(p => p.claim === "Echo, second save")') && disk().includes('Echo, second save') && !disk().includes('Echo, first save'), 'the view keeps the second, and writes it again');
-    await editClaimTo('Echo, second save', 'We evaluate on a bracket');
+    ok(await U('S.doc.sections.flatMap(s => s.paragraphs).some(p => p.claim === "Echo, first save")'), 'the view shows what the file holds');
+    await editClaimTo('Echo, first save', 'We evaluate on a bracket');
     await settle();
     // a failed save is said, kept, and tried again
     await ev(`window.__process = app.vault.process.bind(app.vault); window.__fails = 1; app.vault.process = (f, fn) => window.__fails-- > 0 ? Promise.reject(new Error('disk full')) : window.__process(f, fn);`);

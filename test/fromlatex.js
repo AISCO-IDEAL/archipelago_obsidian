@@ -142,5 +142,20 @@ console.log('blocks that are switched off');
   r = take(dd, base.replace(/%% apg c4[^]*?(?=%% apg end)/, ''), base);
   ok(para(dd, 'c3').text === 'Hidden text.' && para(dd, 'c1').text === 'Text of first.', 'what is not in the paper is not emptied by an outside edit', r.report);
 }
+console.log('random ids (the round trip through LaTeX and back)');
+{
+  const d = C.parse(fixture('example.apg'));
+  for (const sec of d.sections) { sec.sid = ''; for (const p of sec.paragraphs) p.cid = ''; }
+  for (const u of d.unplaced) u.cid = '';
+  C.assignIDs(d);
+  const before = C.serialize(d), t = exp(d), r = take(d, t);
+  ok(r.changed === 0 && C.serialize(d) === before, 'a document with only random ids: its own export changes nothing', r.report);
+  const cid = d.sections.flatMap(s => s.paragraphs).find(p => p.claim && p.cid).cid;
+  ok(t.includes(cid), 'and the .tex names the claim by its id', cid);
+  const edited = t.replace('Modern optimizers can handle', 'Modern optimizers, edited in Overleaf, can handle');
+  const d2 = C.parse(before), r2 = take(d2, edited, t);
+  ok(r2.changed === 1 && C.serialize(d2).includes('edited in Overleaf'), 'an edit made in Overleaf finds its place by the random id', r2.report);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

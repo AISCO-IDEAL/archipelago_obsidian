@@ -777,14 +777,21 @@
   }
 
   /** Give every section, claim, block and note an id: s/c/u plus the smallest unused integer. */
+  /** A new id: the prefix (`s`, `c`, `u`) and 6 random characters (a-z, 0-9), not in `used` (which it is added to). Ids made up
+   *  at the same time on two devices ("c13" on both, with a counter) cannot clash that way; ids already in a file stay as they are. */
+  let random = Math.random;
+  const setRandom = f => { random = f || Math.random; };
+  function randomId(prefix, used) {
+    for (;;) {
+      let id = prefix;
+      for (let i = 0; i < 6; i++) id += 'abcdefghijklmnopqrstuvwxyz0123456789'[Math.floor(random() * 36)];
+      if (!used.has(id)) { used.add(id); return id; }
+    }
+  }
+
   function assignIDs(d) {
     const used = new Set([...d.sections.map(s => s.sid), ...d.sections.flatMap(s => s.paragraphs.map(p => p.cid)), ...d.unplaced.map(u => u.cid)]);
-    const next = prefix => {
-      let n = 1;
-      while (used.has(prefix + n)) n += 1;
-      used.add(prefix + n);
-      return prefix + n;
-    };
+    const next = prefix => randomId(prefix, used);
     for (const s of d.sections) if (!s.sid) s.sid = next('s');
     for (const s of d.sections) for (const p of s.paragraphs) {
       if (!p.cid && (p.origClaimLine !== null || p.claim || isBlock(p))) p.cid = next('c');
@@ -852,7 +859,7 @@
    *  (kept both, ours first) and changes of different words of one line of text (a paragraph, not a comment line) merge on their own. */
   function merge3Lines(o, a, b, fine = true) {
     const pa = lcsPairs(o, a), pb = lcsPairs(o, b);
-    if (!pa || !pb) return [{ type: 'conflict', ours: a, theirs: b }];
+    if (!pa || !pb) return [{ type: 'conflict', base: o, ours: a, theirs: b }];
     const ma = new Int32Array(o.length).fill(-1), mb = new Int32Array(o.length).fill(-1);
     for (const [i, j] of pa) ma[i] = j;
     for (const [i, j] of pb) mb[i] = j;
@@ -873,7 +880,7 @@
       else {
         // Both sides changed the same lines: if they changed different words of them, take both.
         const m = fine && oR.length === 1 && aR.length === 1 && bR.length === 1 && !/^\s*<!--/.test(oR[0]) ? mergeWords(oR, aR, bR) : null;
-        if (m) same(m); else segs.push({ type: 'conflict', ours: aR, theirs: bR });
+        if (m) same(m); else segs.push({ type: 'conflict', base: oR, ours: aR, theirs: bR });
       }
       if (i < o.length) same([o[i]]);
       io = i + 1; ia = ja + 1; ib = jb + 1;
@@ -908,35 +915,13 @@
    *  most likely grew from it, and only ids we made up since can clash with theirs.
    *  Returns { text, conflicts, segments, eol }: `text` when nothing is left to decide, else `segments`
    *  for the resolver (conflicts carry the section and claim they sit in). */
-  /** The version `theirs` grew from, out of `chain`: the last text that came from outside, then our own writes since, oldest
-   *  first (one line of descent, nothing guessed). It is the newest of them whose own lines (the lines it has more of than
-   *  chain[0], blank lines aside) are all in theirs. Normally that is our last write, which a sync tool passes on with the
-   *  other side's changes. A write of ours that comes back is its own base, so nothing changes. A file that never had our
-   *  writes (a "newer file wins" sync) has chain[0] as its base, so what we wrote stays ours instead of being taken out. */
-  function growthBase(chain, theirs) {
-    const count = t => { const m = new Map(); for (const l of t.split(/\r?\n/)) if (l.trim()) m.set(l, (m.get(l) || 0) + 1); return m; };
-    const from = count(chain[0]), th = count(theirs);
-    for (let k = chain.length - 1; k > 0; k--) {
-      if (chain[k] === theirs) return chain[k];
-      let has = true;
-      for (const [l, n] of count(chain[k])) if (n > (from.get(l) || 0) && (th.get(l) || 0) < n) { has = false; break; }
-      if (has) return chain[k];
-    }
-    return chain[0];
-  }
-
   function mergeDocs(base, ours, theirs, saved = base) {
     const eol = ours.includes('\r\n') ? '\r\n' : '\n';
     const baseIds = idsIn(base), oursIds = idsIn(ours), theirsIds = idsIn(theirs), savedIds = idsIn(saved);
     const clash = [...theirsIds].filter(id => !baseIds.has(id) && !savedIds.has(id) && oursIds.has(id));
     if (clash.length) {
       const used = new Set([...baseIds, ...oursIds, ...theirsIds]), map = new Map();
-      for (const id of clash) {
-        let n = 1;
-        while (used.has(id[0] + n)) n++;
-        used.add(id[0] + n);
-        map.set(id, id[0] + n);
-      }
+      for (const id of clash) map.set(id, randomId(id[0], used));
       theirs = renameIds(theirs, map);
     }
     const lines = t => t.split(/\r?\n/);
@@ -972,7 +957,7 @@
   function fixDuplicateIds(d) {
     const used = new Set([...d.sections.map(s => s.sid), ...d.sections.flatMap(s => s.paragraphs.map(p => p.cid)), ...d.unplaced.map(u => u.cid)]);
     const seen = new Map(), done = [];
-    const fresh = prefix => { let n = 1; while (used.has(prefix + n)) n++; used.add(prefix + n); return prefix + n; };
+    const fresh = prefix => randomId(prefix, used);
     const same = (p, q) => p.claim === q.claim && p.text === q.text && eq(p.needs, q.needs) && eq(p.pos, q.pos) && p.w === q.w;
     for (const s of d.sections) {
       if (s.sid) { if (seen.has(s.sid)) { done.push(`${s.sid} -> ${s.sid = fresh('s')}`); } seen.set(s.sid, s); }
@@ -1011,6 +996,6 @@
     kind, isBlock, isMarker, isCard, isText, textSlot, textIndexes, getText, setText, normalizeText, chunks, groupName, setGroupName, figure, tableRows, equation,
     groupOf, groupAt, endOfGroup, normalizeGroups, numbering, plan, inactiveIds, endGroup, endMarker, level, withLevel, openAt, pathOf, subtreeEnd, shiftLevels, depthBelow, MAX_LEVEL,
     parse, serialize, repair, check, assignIDs, isDocument, isFormatLine,
-    lcsPairs, merge3Lines, mergeDocs, growthBase, joinSegments, renameIds, idsIn, dropDangling, fixDuplicateIds, fenceAfter,
+    lcsPairs, merge3Lines, mergeDocs, randomId, setRandom, joinSegments, renameIds, idsIn, dropDangling, fixDuplicateIds, fenceAfter,
   };
 });

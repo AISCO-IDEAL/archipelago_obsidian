@@ -153,32 +153,35 @@ const sameCell = (a, b) => !!a && !!b && a.id === b.id && a.r === b.r && a.c ===
 // ---- the file: load, save, and merge with changes made elsewhere ----
 //
 // The document is saved to its file by `host.process` and read back by `host.read`. The same file
-// may be changed by someone else at any time (LiveSync, Syncthing, git, an editor). Four texts
-// keep that from losing work:
-//   knownDisk  what the file held when we last read or wrote it,
-//   base       the last text that came from outside (at open, or the last external change),
-//   writes     what we wrote since base, oldest first: with base, one line of descent,
+// may be changed by someone else at any time (LiveSync, Syncthing, git, an editor). Obsidian's editor handles that the
+// following way, and so does this (merge.js):
+//   knownDisk  what the file held when we last read or wrote it: the version ours grew from,
 //   ours       what is open now.
-// When the file differs from knownDisk, ours and theirs are merged line by line (core.js) over the version theirs grew from:
-// the newest of base and our writes that the file has (C.growthBase). A sync tool that merges (LiveSync) passes on our last
-// write, so that is the base, as in any editor; the merging between devices is then the sync tool's, and here only what was
-// typed since the last write is merged in. Nothing is guessed: a merge over a version theirs did not grow from would keep
-// what theirs had removed (an old line of someone else's, again and again) or take out what we had written.
+// When the file differs from knownDisk: it is what we hold (nothing to do), or we have nothing unsaved (take the file), or
+// what was typed since the last write is patched into it (Merge.three). The merging between devices is the sync tool's.
+// If a piece of that patch finds no place, the line merge of core.js (knownDisk, ours, file) decides, and what it cannot
+// decide is asked. Nothing is guessed, and nothing is dropped without a word.
 
-let writes = [];
-const WRITES_MAX = 200;   // a long session without anything from outside: the oldest write becomes the base
-let knownDisk = '', base = '', inflight = null, saveTimer = null, saving = false, failing = false, queue = Promise.resolve();
+let knownDisk = '', inflight = null, saveTimer = null, saving = false, failing = false, queue = Promise.resolve();
 const graveyard = new Map();   // images moved to the trash after a save: path -> bytes, so that undo can bring one back
 
 function setStatus(s) { S.status = s; renderStatus(); }
 
 /** Parse `text` into the open document, keeping the in-memory ids of sections and claims that are
  *  still there, so selection, focus and measured heights survive. */
+/** A subsection heading has no id in the file (only one that was expanded from a claim has), so it is told by where it is: its
+ *  section, level, title, and how many headings before it in the section read the same. Called once per heading, in order. */
+const headingKeys = s => {
+  const seen = new Map();
+  return p => { const k = `${s.sid}|${C.level(p)}|${C.groupName(p)}`, n = seen.get(k) || 0; seen.set(k, n + 1); return `${k}|${n}`; };
+};
+
 function adopt(text) {
-  const old = S.doc, secIds = new Map(), paraIds = new Map(), ideaIds = new Map();
+  const old = S.doc, secIds = new Map(), paraIds = new Map(), ideaIds = new Map(), headIds = new Map();
   for (const s of old.sections) {
     if (s.sid) secIds.set(s.sid, s.id);
     for (const p of s.paragraphs) if (p.cid) paraIds.set(p.cid, p.id);
+    if (s.sid) { const key = headingKeys(s); for (const p of s.paragraphs) if (C.kind(p) === 'group') headIds.set(key(p), p.id); }
   }
   for (const u of old.unplaced) if (u.cid) ideaIds.set(u.cid, u.id);
   const d = C.parse(text);
@@ -188,6 +191,9 @@ function adopt(text) {
   for (const s of d.sections) {
     if (s.sid && secIds.has(s.sid)) s.id = secIds.get(s.sid);
     for (const p of s.paragraphs) if (p.cid && paraIds.has(p.cid)) p.id = paraIds.get(p.cid);
+    // The field of a subsection's text is told by its heading's id: with a new id after every change from elsewhere, the caret
+    // would be gone from it (and what is selected, collapsed or measured with it).
+    if (s.sid) { const key = headingKeys(s); for (const p of s.paragraphs) if (C.kind(p) === 'group') { const id = headIds.get(key(p)); if (id !== undefined && !(p.cid && paraIds.has(p.cid))) p.id = id; } }
   }
   for (const u of d.unplaced) if (u.cid && ideaIds.has(u.cid)) u.id = ideaIds.get(u.cid);
   S.doc = d;
@@ -206,8 +212,7 @@ function adopt(text) {
 async function load() {
   const text = await host.read();
   if (destroyed) return;
-  knownDisk = base = text;
-  writes = [];
+  knownDisk = text;
   undoStack = []; redoStack = [];
   adopt(text);
   S.needsFit = true;
@@ -259,8 +264,6 @@ async function save() {
       if (written !== null && result === written) {
         const before = knownDisk;
         knownDisk = written;
-        writes.push(written);
-        if (writes.length > WRITES_MAX) base = writes.shift();
         // an image this document no longer uses goes to the trash, with a copy kept here for undo
         if (host.tidyFigures) host.tidyFigures(before, written).then(gone => { for (const g of gone) if (g.data) graveyard.set(g.path, g.data); }).catch(() => {});
         setStatus('Saved ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
@@ -306,43 +309,63 @@ async function restoreFigures() {
 /** What is open here, when a conflict is waiting and the view has to go: the text that would otherwise be lost. */
 function unsavedText() { return S.conflict ? currentText() : null; }
 
+/** Why a merge went the way it did, for the log outside the vault (see the plugin's `log`): what each side held, as hashes
+ *  and line counts, never the text, except for the parts of a conflict (cut short). */
+const logHash = t => { let h = 2166136261; for (let i = 0; i < t.length; i++) h = Math.imul(h ^ t.charCodeAt(i), 16777619); return (h >>> 0).toString(36); };
+const logLines = t => t.split(/\r?\n/).length;
+const logCut = ls => ls.join('\n').slice(0, 300);
+function logMerge(kind, v, extra) {
+  if (!host.log) return;
+  try {
+    host.log(Object.assign({
+      kind, delay: host.settings().autosaveSeconds ?? 2,
+      saved: logHash(v.saved), ours: logHash(v.ours), disk: logHash(v.disk),
+      lines: { saved: logLines(v.saved), ours: logLines(v.ours), disk: logLines(v.disk) },
+    }, extra));
+  } catch { /* the log must never break a merge */ }
+}
+
 /** The file holds `disk`, which we did not write. */
 function mergeFromDisk(disk) {
-  const saved = knownDisk;   // what we last wrote (or last read)
+  const saved = knownDisk;   // what we last wrote (or last read): the version ours grew from
   knownDisk = disk;
   const ours = currentText();
-  if (disk === ours) { base = disk; writes = []; return; }
-  const from = C.growthBase([base, ...writes], disk);
-  if (ours === from) {
+  const v = { saved, ours, disk };
+  if (disk === ours) { logMerge('same', v); return; }
+  if (ours === saved) {
     // Nothing of ours that the file lacks: take the file as it is.
+    logMerge('adopt', v);
     adopt(disk);
-    base = disk; writes = [];
     undoStack = []; redoStack = [];
     setStatus('Updated from the file');
     requestRender();
     return;
   }
-  const r = C.mergeDocs(from, ours, disk, saved);
-  if (!r.conflicts && r.text === ours) {
-    // Nothing in the file that we do not have (one of our own writes came back): ours stays and is written again. It did
-    // not come from outside, so base and our writes stay as they are.
-    docChanged();
-    return;
-  }
-  if (r.conflicts) {
+  // What was typed since the last write goes into the file (merge.js): by lines and words where that decides, as Obsidian's
+  // editor does it (patch) where it would ask. What neither can decide is asked.
+  const r = Merge.reconcile(saved, ours, disk);
+  if (r.how === 'asked') {
+    // theirs is "all lines of ours" when the other side's part consists only of lines we hold: what the log is for.
+    const mine = new Set([saved, ours].flatMap(t => t.split(/\r?\n/)));
+    const hunks = r.segments.filter(x => x.type === 'conflict').slice(0, 10).map(x => ({
+      heading: x.heading, claim: x.claim, base: logCut(x.base || []), ours: logCut(x.ours), theirs: logCut(x.theirs),
+      theirsAllOurs: x.theirs.length > 0 && x.theirs.every(l => mine.has(l)),
+    }));
+    logMerge('conflict', v, { lost: r.lost, conflicts: r.conflicts, hunks });
     // Autosave stays off until the conflicts are decided.
     clearTimeout(saveTimer); saveTimer = null;
     S.conflict = { segments: r.segments, disk, eol: r.eol };
     requestRender();
     return;
   }
+  if (r.text === ours) { logMerge('echo', v); docChanged(); return; }   // nothing in the file that we do not have: ours is written again
+  logMerge(r.how === 'patch' ? 'patch' : 'merge', v);
   applyMerged(r.text, disk);
 }
 
 function applyMerged(text, disk) {
   adopt(text);
   const renamed = C.fixDuplicateIds(S.doc);   // two sides that made up the same id, one of them already saved
-  base = disk; writes = [];
   undoStack = []; redoStack = [];   // an older snapshot would bring the other side's changes back out
   setStatus(renamed.length ? `Merged changes made elsewhere; cleaned up ${renamed.length} claim${renamed.length > 1 ? 's' : ''} that came twice` : 'Merged changes made elsewhere');
   requestRender();
@@ -1180,9 +1203,25 @@ function requestRender() {
   queueMicrotask(() => { renderQueued = false; if (!destroyed) render(); });
 }
 
+/** Where a caret at `pos` of the text `a` is in the text `b` that came from it by changes made elsewhere (a merge): a change before
+ *  it moves it, one behind it does not. Where the changes lie on both sides, the text before the caret is looked for. */
+function mapCaret(a, b, pos) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a === b || pos == null) return pos;
+  const m = Math.min(a.length, b.length);
+  let p = 0; while (p < m && a[p] === b[p]) p++;
+  let q = 0; while (q < m - p && a[a.length - 1 - q] === b[b.length - 1 - q]) q++;
+  if (pos <= p) return pos;
+  if (pos >= a.length - q) return pos + (b.length - a.length);
+  const ctx = a.slice(Math.max(0, pos - 24), pos);
+  let best = -1;
+  for (let i = b.indexOf(ctx); i >= 0; i = b.indexOf(ctx, i + 1)) if (best < 0 || Math.abs(i + ctx.length - pos) < Math.abs(best - pos)) best = i + ctx.length;
+  return best >= 0 ? best : Math.min(pos, b.length);
+}
+const restoreSelection = (el, sv) => { try { el.setSelectionRange(mapCaret(sv.v, el.value, sv.s), mapCaret(sv.v, el.value, sv.e)); } catch { /* not a text field */ } };
+
 function render() {
   const a = shadow.activeElement;
-  const saved = a && a.dataset && a.dataset.key ? { key: a.dataset.key, s: a.selectionStart, e: a.selectionEnd } : null;
+  const saved = a && a.dataset && a.dataset.key ? { key: a.dataset.key, s: a.selectionStart, e: a.selectionEnd, v: a.value } : null;
   rendering = true;
   try {
     renderToolbar();
@@ -1202,13 +1241,13 @@ function render() {
   if (f) {
     f.focus({ preventScroll: S.level === 'map' });
     try {
-      if (saved && saved.key === f.dataset.key) f.setSelectionRange(saved.s, saved.e);
+      if (saved && saved.key === f.dataset.key) restoreSelection(f, saved);
       else if (f.dataset.autofocus === 'end') f.setSelectionRange(f.value.length, f.value.length);
       else f.select();
     } catch {}
   } else if (saved && shadow.activeElement !== a) {
     const n = shadow.querySelector(`[data-key="${CSS.escape(saved.key)}"]`);
-    if (n) { n.focus({ preventScroll: true }); try { n.setSelectionRange(saved.s, saved.e); } catch {} }
+    if (n) { n.focus({ preventScroll: true }); restoreSelection(n, saved); }
   }
   S.focusParagraph = null; S.focusClaim = null; S.focusSection = null;
   S.fade = false;
@@ -2330,6 +2369,9 @@ async function pasteImages(files) {
 }
 
 /** A single-paragraph text field that grows: Enter does not insert a line break. */
+/** A field that is found again after a redraw (the caret goes back into it): see render(). */
+const keyed = (key, el) => { el.dataset.key = key; return el; };
+
 function lineField(cls, value, placeholder, onInput) {
   const ta = h('textarea', { class: cls, rows: 1, placeholder, value });
   ta.addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
@@ -2424,13 +2466,13 @@ function renderProse(main) {
 
   const inner = h('div', { class: 'inner' });
   inner.append(h('div', { class: 'top' },
-    lineField('ptitle', S.doc.title, 'Untitled paper', v => change(() => { S.doc.title = v; })),
-    lineField('pthesis', S.doc.thesis, 'One sentence for the whole paper', v => change(() => { S.doc.thesis = v; }))));
+    keyed('ptitle', lineField('ptitle', S.doc.title, 'Untitled paper', v => change(() => { S.doc.title = v; }))),
+    keyed('pthesis', lineField('pthesis', S.doc.thesis, 'One sentence for the whole paper', v => change(() => { S.doc.thesis = v; })))));
 
   S.doc.sections.forEach((s, i) => {
     const sid = s.id, hu = hue(i), secOff = pl.secOff.has(sid);
     if (!secOff) {
-      const title = h('input', { value: s.title, placeholder: 'Section title' });
+      const title = h('input', { value: s.title, placeholder: 'Section title', data: { key: 'stitle:' + sid } });
       if (S.focusSection === sid) title.dataset.autofocus = 'select';
       title.addEventListener('input', () => change(() => { const q = section(sid); if (q) q.title = title.value; }));
       inner.append(h('div', { class: 'sechead', data: { id: sid, sec: sid }, style: { '--hue': hu } }, h('i'), h('span', { class: 'num' }, numbers.sections.get(sid)), title));
@@ -2443,7 +2485,7 @@ function renderProse(main) {
       if (kind === 'group') {
         // The title in the paper, and at the top of the rail the same title in small caps (both editable), or, for a subsection
         // that was expanded from a claim, that claim (with its dependency dots). Deeper subsections are indented.
-        const b = h('input', { class: 'gt', value: C.groupName(p), placeholder: 'Subsection title' });
+        const b = h('input', { class: 'gt', value: C.groupName(p), placeholder: 'Subsection title', data: { key: 'gt:' + id } });
         const lvl = C.level(p), size = { 2: 17, 3: 15, 4: 13.5, 5: 13 }[lvl];
         b.style.fontSize = size + 'px';
         if (lvl >= 4) b.style.fontStyle = 'italic';
@@ -2456,7 +2498,7 @@ function renderProse(main) {
           styleable(f);
           a = richClaim(f, 'gm claim');
         } else {
-          a = h('input', { class: 'gm', value: C.groupName(p), placeholder: 'group' });
+          a = h('input', { class: 'gm', value: C.groupName(p), placeholder: 'group', data: { key: 'gm:' + id } });
           a.addEventListener('input', () => { change(() => { const q = paragraph(id); if (q) C.setGroupName(q, a.value); }); b.value = a.value; });
           b.addEventListener('input', () => { a.value = b.value; });
         }

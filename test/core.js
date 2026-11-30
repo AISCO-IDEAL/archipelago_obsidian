@@ -93,5 +93,27 @@ console.log('two island lines');
   ok((C.serialize(C.parse(two)).match(/<!-- island:/g) || []).length === 1, 'and the second line is gone when the document is written');
 }
 
+console.log('ids: new ones are random, old ones stay');
+{
+  const old = '<!-- archipelago v1 -->\n# A\n<!-- island: id=s1 x=0 y=0 -->\n<!-- claim: first | id=c1 -->\nText.\n\n<!-- claim: second | id=c2 needs=c1 -->\nMore.\n';
+  const d = C.parse(old);
+  d.sections[0].paragraphs.push(C.newParagraph({ claim: 'third' }));
+  C.assignIDs(d);
+  const ids = d.sections[0].paragraphs.map(p => p.cid);
+  ok(ids[0] === 'c1' && ids[1] === 'c2' && d.sections[0].sid === 's1', 'ids that are in the file stay');
+  ok(/^c[a-z0-9]{6}$/.test(ids[2]), 'a new claim gets the prefix and 6 random characters', ids[2]);
+  const again = C.serialize(d);
+  ok(C.serialize(C.parse(again)) === again && C.check(again).length === 0, 'a document with such an id is written, read and checked as any other', C.check(again));
+  ok(C.idsIn(again).has(ids[2]), 'and the id is found where merges look for ids');
+  // two devices add a claim at the same time: with counters both said c3
+  const A = C.randomId('c', new Set(C.idsIn(old))), B = C.randomId('c', new Set(C.idsIn(old)));
+  ok(A !== B, 'two claims made up at once do not share an id', [A, B]);
+  const seq = [0, 0, 0, 0, 0, 0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5];   // the first draw is in use: it is drawn again
+  let k = 0; C.setRandom(() => seq[k++ % seq.length]);
+  const taken = new Set(['caaaaaa']), got = C.randomId('c', taken);
+  C.setRandom();
+  ok(got !== 'caaaaaa' && taken.has(got), 'an id in use is not made again', got);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

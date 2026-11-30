@@ -471,6 +471,7 @@ class ArchipelagoView extends FileView {
       settings: () => plugin.settings,
       read: () => app.vault.read(file),
       process: fn => app.vault.process(file, fn),
+      log: entry => plugin.logMerge(file, entry),
       notice: text => new Notice(text, 10000),
       name: () => file.name,
       figureTarget: rel => figureTarget(app, file, rel),
@@ -592,6 +593,7 @@ module.exports = class ArchipelagoPlugin extends Plugin {
       try { require('fs').rmSync(require('path').join(require('os').homedir(), '.cache', 'archipelago-history'), { recursive: true, force: true }); } catch { /* not there */ }
     }
     this.settings = Object.assign({}, DEFAULTS, saved);
+    this.pruneLogs();
     if (migrate) await this.saveData(this.settings);
     // a token kept in plain text by earlier versions moves into the secret storage
     if (this.settings.overleafToken && this.app.secretStorage) await this.setToken(this.settings.overleafToken);
@@ -1018,6 +1020,29 @@ module.exports = class ArchipelagoPlugin extends Plugin {
         return path;
       },
     };
+  }
+
+  /** The merge log: one line per event of a document's merge with the file, outside the vault (per computer), one file a day,
+   *  kept 30 days. It holds hashes and line counts, and for a conflict its parts cut to 300 characters. */
+  conflictsDir() { return require('path').join(require('os').homedir(), '.cache', 'archipelago-conflicts'); }
+  logMerge(file, entry) {
+    try {
+      const fs = require('fs'), path = require('path'), now = new Date();
+      const dir = path.join(this.conflictsDir(), hashOf(adapterOf(this.app).getBasePath() + '/' + file.path));
+      fs.mkdirSync(dir, { recursive: true });
+      const day = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+      fs.writeFileSync(path.join(dir, 'doc.txt'), file.path);
+      fs.appendFileSync(path.join(dir, day + '.jsonl'), JSON.stringify(Object.assign({ t: now.toISOString() }, entry)) + '\n');
+    } catch { /* the log must never break the merge */ }
+  }
+  pruneLogs() {
+    try {
+      const fs = require('fs'), path = require('path'), root = this.conflictsDir(), cutoff = Date.now() - 30 * 86400000;
+      for (const d of fs.readdirSync(root)) {
+        const dir = path.join(root, d);
+        for (const f of fs.readdirSync(dir)) if (f.endsWith('.jsonl') && fs.statSync(path.join(dir, f)).mtimeMs < cutoff) fs.rmSync(path.join(dir, f));
+      }
+    } catch { /* nothing logged yet */ }
   }
 
   /** The .tex as Archipelago last wrote it, kept outside the vault (per computer): what an outside edit of the .tex is compared

@@ -144,50 +144,46 @@ console.log('ids that were saved before a change arrived');
   ok(!Core.idsIn('<!-- archipelago v1: `# ` heading = section, island = its map position (id=s*). claim = (id=c*) -->').size, 'ids in the format line are not ids');
 }
 
-console.log('a version of ours that comes back (sync tools)');
+const Merge = require('../src/merge.js');
+
+console.log('what was typed since the last write goes into the file (Merge.three, as in Obsidian)');
 {
-  const v0 = '<!-- archipelago v1 -->\n# A\n<!-- island: id=s1 x=0 y=0 -->\n<!-- claim: x | id=c1 -->\nText.\n\n<!-- claim: y | id=c2 -->\nMore.\n\n<!-- claim: NeuralFoil | id=c25 -->\nSee\n';
-  const v1 = v0.replace('\nSee\n', '\nSee [[@ten\n');   // saved while typing a link
-  const v2 = v0.replace('\nSee\n', '\nSee [[S/@Ten Simple Rules|@Ten Simple Rules]]\n');   // saved after the suggestion
-  // chain: the last version from outside (v0), then our writes since
-  const from = Core.growthBase([v0, v1, v2], v1);
-  ok(from === v1, 'an earlier write of ours that comes back is its own base');
-  const r = Core.mergeDocs(from, v2, v1, v2);
-  ok(!r.conflicts && r.text === v2, 'so merging it changes nothing and asks nothing', r.segments && r.segments.filter(x => x.type === 'conflict'));
-  ok(Core.mergeDocs(v0, v2, v1, v2).conflicts === 1, '(over the base from the open, it is a conflict: the case this avoids)');
+  const v0 = '<!-- archipelago v1 -->\n# A\n<!-- island: id=s1 x=0 y=0 -->\n<!-- claim: x | id=c1 -->\nText.\n\n<!-- claim: y | id=c2 -->\nMore.\n';
   // the usual case: the sync tool passes on our last write with another device's change in it
-  const mine = v2.replace('Text.', 'Text, mine.');
-  const theirs = mine.replace('More.', 'More, theirs.');
-  ok(Core.growthBase([v0, v1, v2, mine], theirs) === mine, 'a file that has our last write grew from it');
-  // a device edited a version before our last write ("newer file wins" lost our write): our write is not taken out
-  const older = v2.replace('More.', 'More, theirs.');
-  const b2 = Core.growthBase([v0, v1, v2, mine], older);
-  ok(b2 === v2, 'a file that has an earlier write of ours only grew from that one', [v0, v1, v2, mine].indexOf(b2));
-  const r2 = Core.mergeDocs(b2, mine, older, mine);
-  ok(!r2.conflicts && r2.text.includes('Text, mine.') && r2.text.includes('More, theirs.'), 'and both edits are kept', r2.text);
-  const none = v0.replace('More.', 'Other.');
-  ok(Core.growthBase([v0, v1, v2], none) === v0, 'a file without any write of ours grew from the last version from outside');
+  const saved = v0.replace('Text.', 'Text, mine.');
+  const ours = saved.replace('Text, mine.', 'Text, mine, typed since.');
+  const disk = saved.replace('More.', 'More, theirs.');
+  const m = Merge.three(saved, ours, disk);
+  ok(!m.lost && m.text === v0.replace('Text.', 'Text, mine, typed since.').replace('More.', 'More, theirs.'), 'both edits are kept', m);
+  ok(Merge.three(saved, saved, disk).text === disk, 'with nothing typed since, the file is what is left');
+  ok(Merge.three(saved, ours, saved).text === ours, 'with nothing new in the file, ours is what is left');
+  // a piece that finds no place is reported: the caller does not take the text then
+  const para = i => `Paragraph ${i} ` + 'of the thesis says something quite particular about a thing. '.repeat(12);
+  const doc = n => '<!-- archipelago v1 -->\n# A\n<!-- island: id=s1 x=0 y=0 -->\n' + Array.from({ length: n }, (_, i) => para(i)).join('\n\n') + '\n';
+  const big = doc(8), typed = big.replace(para(6), para(6).replace('something', 'something typed'));
+  const gone = big.replace(para(1) + '\n\n', '').replace(para(2) + '\n\n', '');   // someone removed 1.5 kB above
+  const far = Merge.three(big, typed, gone);
+  ok(far.lost > 0 ? true : far.text.includes('something typed'), 'a change far below a large removal is kept or reported, never dropped silently', far.lost);
+  if (far.lost) {
+    const r = Core.mergeDocs(big, typed, gone, big);
+    ok(!r.conflicts && r.text.includes('something typed') && !r.text.includes('Paragraph 1 '), 'and the line merge then keeps it', r.text.length);
+  }
 }
 
 console.log('three people, three sections: nothing comes twice, nothing removed comes back');
 {
   const doc = (a, b) => `<!-- archipelago v1 -->\n# Intro\n<!-- island: id=s1 x=0 y=0 -->\n${a}\n\n# Method\n<!-- island: id=s2 x=600 y=0 -->\n${b}\n`;
   const A1 = 'Beams are used in engineering', A2 = 'Beams are widely used in engineering, for roofs.';
-  // we write in Method; Alice's paragraph in Intro arrived as A1 (from outside), we wrote twice since
-  const ext = doc(A1, 'Ours.');
-  const w1 = doc(A1, 'Ours. More'), w2 = doc(A1, 'Ours. More text');
+  const w2 = doc(A1, 'Ours. More text');                  // our last write
   const ours = doc(A1, 'Ours. More text, typed since.');
-  const theirs = doc(A2, 'Ours. More text');   // Alice's file: our last write and her newer sentence
-  const from = Core.growthBase([ext, w1, w2], theirs);
-  ok(from === w2, 'the base is our last write, which the file has');
-  const m = Core.mergeDocs(from, ours, theirs, w2);
-  ok(!m.conflicts && m.text === doc(A2, 'Ours. More text, typed since.'), 'her sentence once, in its newest form, with ours', m.text);
-  // an old version of her sentence that came twice: she removed the second one, we must not bring it back
+  const theirs = doc(A2, 'Ours. More text');              // Alice's file: our last write and her newer sentence
+  const m = Merge.three(w2, ours, theirs);
+  ok(!m.lost && m.text === doc(A2, 'Ours. More text, typed since.'), 'her sentence once, in its newest form, with ours', m.text);
+  // a line removed elsewhere stays removed
   const twice = `${A1}\n\n${A2}`;
-  const w3 = doc(twice, 'Ours. More text');
-  const cleaned = doc(A2, 'Ours. More text');
-  const m2 = Core.mergeDocs(Core.growthBase([ext, w3], cleaned), doc(twice, 'Ours. More text!'), cleaned, w3);
-  ok(!m2.conflicts && m2.text === doc(A2, 'Ours. More text!'), 'a line removed elsewhere stays removed', m2.text);
+  const w3 = doc(twice, 'Ours. More text'), cleaned = doc(A2, 'Ours. More text');
+  const m2 = Merge.three(w3, doc(twice, 'Ours. More text!'), cleaned);
+  ok(!m2.lost && m2.text === doc(A2, 'Ours. More text!'), 'a line removed elsewhere stays removed', m2.text);
 }
 
 console.log('different words of one line');

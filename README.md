@@ -35,7 +35,7 @@ Write a paper in Obsidian twice over: as a **map** of claims and arguments, and 
 
 ## Writing together
 
-Several people can write in one document at the same time when a sync tool carries the file (Self-hosted LiveSync in LiveSync mode). The sync tool merges the versions of the devices; the open view merges only what was typed since its last write, over that write, so text from elsewhere is never taken out and never comes twice. Two people changing the same paragraph within a few seconds are asked. With LiveSync:
+Several people can write in one document at the same time when a sync tool carries the file (Self-hosted LiveSync in LiveSync mode). The sync tool merges the versions of the devices; the open view merges only what was typed since its last write into the file that changed, the way Obsidian's editor does it, so text from elsewhere is never taken out and never comes twice. Lines and words are merged exactly; where that would ask (two people typing at the same place of a paragraph), a patch decides as in Obsidian, and a patch that finds no place is not taken. Only what neither can decide is asked. A log of every merge (hashes, no text, except the parts of a question) is kept 30 days in `~/.cache/archipelago-conflicts/`. New claims and sections get random ids. With LiveSync:
 
 - *Always overwrite with a newer file* off, and *Always prompt merge conflicts* off (the defaults): LiveSync merges, and it does not write over a change it has not stored yet.
 - *Batch database updates in LiveSync mode* off.
@@ -54,7 +54,7 @@ Several people can write in one document at the same time when a sync tool carri
 - **Network:** Overleaf sync goes to `git.overleaf.com`; the token is sent only there. With Tectonic as the engine: its download from `github.com` (once, when you ask for it), and Tectonic itself fetches LaTeX packages from its bundle server when a document first needs them. Nothing about your documents is sent.
 - **Token:** stored in Obsidian's secret storage, the system keychain, from Obsidian 1.11.4. Older versions store it in plain text in the plugin settings.
 - **Programs it starts:** Tectonic (the downloaded program) and `git`.
-- **Files outside the vault:** LaTeX build files go in `~/.cache/archipelago-latex/`, Overleaf working copies in `~/.cache/archipelago-overleaf/`, Tectonic and the packages it fetched in `~/.cache/archipelago-tectonic/`. The preview template of each document is kept in Obsidian's local storage of this computer.
+- **Files outside the vault:** LaTeX build files go in `~/.cache/archipelago-latex/`, the merge log in `~/.cache/archipelago-conflicts/`, Overleaf working copies in `~/.cache/archipelago-overleaf/`, Tectonic and the packages it fetched in `~/.cache/archipelago-tectonic/`. The preview template of each document is kept in Obsidian's local storage of this computer.
 - **Other plugins:** it reads Completr's word list, if Completr is installed, to make suggestions.
 
 ## How documents open
