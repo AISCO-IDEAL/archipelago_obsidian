@@ -92,7 +92,7 @@ const S = {
   doc: C.newDoc(), level: 'map', status: '', pan: { x: 40, y: 40 }, zoom: 1, viewport: { w: 0, h: 0 },
   islandDrag: null, cardDrag: null, linkDrag: null, hovered: null, editing: null, editingTitle: null, editingGroup: null,
   linkingFrom: null, linkTarget: null, linkPointer: null, selectedLink: null, resizeDrag: null, editingCell: null,
-  editingEquation: null, focusParagraph: null, focusClaim: null, focusSection: null, selection: new Set(), groupDrag: null, marquee: null, templateDrag: null,
+  editingEquation: null, focusParagraph: null, focusClaim: null, focusSection: null, selection: new Set(), groupDrag: null, subDrag: null, marquee: null, templateDrag: null,
   startZoom: null, heights: {}, lastSection: null, needsFit: true, snapshotting: false,
   sourceOpen: new Set(), highlight: null, conflict: null, fade: false,
   // LaTeX and PDF: what the vault has for them (templates, .bib files), the last compile and the PDF shown
@@ -205,7 +205,7 @@ function adopt(text) {
   if (S.editingCell && !live.has(S.editingCell.id)) S.editingCell = null;
   if (S.editingEquation && !live.has(S.editingEquation)) S.editingEquation = null;
   S.sourceOpen = new Set([...S.sourceOpen].filter(id => live.has(id)));
-  S.selectedLink = null; S.linkDrag = null; S.cardDrag = null; S.islandDrag = null; S.groupDrag = null; S.resizeDrag = null;
+  S.selectedLink = null; S.linkDrag = null; S.cardDrag = null; S.islandDrag = null; S.groupDrag = null; S.subDrag = null; S.resizeDrag = null;
   if (S.lastSection && !live.has(S.lastSection)) S.lastSection = null;
 }
 
@@ -441,6 +441,7 @@ const ZERO = { w: 0, h: 0 };
 
 const height = id => S.heights[id] ?? 60;
 const offset = (id, d) => (d && d.id === id ? d.offset : ZERO);
+const subOffset = id => (S.subDrag && S.subDrag.ids.has(id) ? S.subDrag.offset : ZERO);
 const groupOffset = id => (S.groupDrag && S.selection.has(id) ? S.groupDrag : ZERO);
 
 function islandOrigin(s) {
@@ -494,14 +495,14 @@ function blockWidth(p) {
 function frames() {
   const r = new Map();
   const moved = (id, f, free = true) => {
-    const d = offset(id, S.cardDrag), g = free ? groupOffset(id) : ZERO;
+    const d = offset(id, S.cardDrag), g = free ? groupOffset(id) : subOffset(id);
     return rect(f.x + d.w + g.w, f.y + d.h + g.h, f.w, height(id));
   };
   for (const s of S.doc.sections) {
     const o = islandOrigin(s);
     const lay = layout(s);
     for (const [id, f] of lay.cards) r.set(id, moved(id, f, false));
-    for (const g of lay.groups) { const hp = s.paragraphs.find(p => p.id === g.id); if (hp && hp.cid) r.set(g.id, g.head); }
+    for (const g of lay.groups) { const hp = s.paragraphs.find(p => p.id === g.id); if (hp && hp.cid) { const so = subOffset(g.id); r.set(g.id, rect(g.head.x + so.w, g.head.y + so.h, g.head.w, g.head.h)); } }
     for (const p of s.paragraphs) {
       if (C.isBlock(p)) { const q = p.pos || o; r.set(p.id, moved(p.id, rect(q.x, q.y, blockWidth(p), 0))); }
     }
@@ -581,12 +582,13 @@ function endIslandDrag() {
 function slot(sid, y, excluding) {
   const s = section(sid);
   if (!s) return { kind: 'end' };
+  const skip = excluding instanceof Set ? excluding : new Set([excluding]);
   const lay = layout(s), of = C.groupOf(s);
-  const inside = lay.groups.filter(q => q.rect.y <= y && y <= q.rect.y + q.rect.h).sort((a, b) => b.depth - a.depth)[0];
+  const inside = lay.groups.filter(q => !skip.has(q.id) && q.rect.y <= y && y <= q.rect.y + q.rect.h).sort((a, b) => b.depth - a.depth)[0];
   const container = inside ? inside.id : null;
   const entries = [];
   s.paragraphs.forEach((p, k) => {
-    if (p.id === excluding) return;
+    if (skip.has(p.id)) return;
     const gr = C.kind(p) === 'group' && lay.groups.find(q => q.id === p.id);
     if (gr && gr.parent === container) entries.push([p.id, midY(gr.rect)]);
     if (C.isCard(p) && of[k] === container && lay.cards.has(p.id)) entries.push([p.id, midY(lay.cards.get(p.id))]);
@@ -604,7 +606,7 @@ function insert(p, sid, sl) {
   let idx = s.paragraphs.length, want = null;
   if (sl.kind === 'before') { const k = s.paragraphs.findIndex(q => q.id === sl.id); if (k >= 0) idx = k; want = sl.group; }
   else if (sl.kind === 'endOfGroup') { idx = C.endOfGroup(s, sl.group) ?? s.paragraphs.length; want = sl.group; }
-  const items = [p], open = C.openAt(s, idx);
+  const items = [].concat(p), open = C.openAt(s, idx);
   if (want === null) { if (open.length) items.unshift(C.newParagraph({ text: C.endGroup })); }
   else {
     const ti = open.findIndex(e => e.id === want);
@@ -770,6 +772,38 @@ function selectAll() {
 }
 
 // ---- groups ----
+
+/** The ids of a subsection that move with it on the Map: its heading and the cards and subsections inside (blocks float free). */
+function subtreeIds(s, gid) {
+  const i = s.paragraphs.findIndex(p => p.id === gid), e = C.endOfGroup(s, gid);
+  return new Set(i < 0 ? [] : s.paragraphs.slice(i, e).filter(p => !C.isBlock(p) && !C.isText(p) && C.kind(p) !== 'groupEnd').map(p => p.id));
+}
+
+/** A dragged subsection lands: with everything in it (text, claims, nested subsections, figures) into another place of its
+ *  island or another island. It takes the level that fits where it lands, the subsections inside it shift with it. */
+function endSubDrag() {
+  act(() => {
+    const d = S.subDrag;
+    S.subDrag = null;
+    const loc = d && locate(d.id);
+    if (!loc) return;
+    const src = S.doc.sections[loc[0]], i = loc[1], head = src.paragraphs[i];
+    const g = layout(src).groups.find(q => q.id === d.id);
+    if (!g) return;
+    const c = { x: g.head.x + g.head.w / 2 + d.offset.w, y: g.head.y + g.head.h / 2 + d.offset.h };
+    const target = findLast(S.doc.sections, s => contains(inset(islandRect(s), -10), c));
+    if (!target) return;
+    const gone = new Set(src.paragraphs.slice(i, C.subtreeEnd(src, d.id)).map(p => p.id));
+    const sl = slot(target.id, c.y, gone);
+    const into = sl.kind === 'end' ? null : sl.group, parent = into ? paragraph(into) : null;
+    const lvl = parent ? C.level(parent) + 1 : 2, delta = lvl - C.level(head);
+    if (delta && !C.shiftLevels(src, i, delta)) { setStatus('That subsection is nested too deep to go there'); return; }
+    const items = src.paragraphs.splice(i, C.subtreeEnd(src, d.id) - i);
+    if (!items.some((p, k) => k && C.kind(p) === 'groupEnd' && C.level(p) === lvl)) items.push(C.newParagraph({ text: C.endMarker(lvl) }));
+    C.normalizeGroups(src);
+    insert(items, target.id, sl);
+  });
+}
 
 /** The island index and paragraph indices of the selection, if it is 2+ claim cards of one island. */
 function groupableSelection() {
@@ -1605,6 +1639,24 @@ function islandEl(s, i) {
           { label: 'Delete Subsection with Contents', danger: true, action: () => deleteSubsection(gid) },
         ]);
       });
+      // dragged by its label: the subsection moves with everything in it (the cards follow, as the card of an island does)
+      drag(label, {
+        threshold: 3,
+        move: (ev, dx, dy) => {
+          const sec = S.doc.sections.find(q => q.paragraphs.some(x => x.id === gid));
+          if (!sec) return;
+          if (!S.subDrag) S.subDrag = { id: gid, ids: subtreeIds(sec, gid), offset: ZERO };
+          S.subDrag.offset = { w: dx / S.zoom, h: dy / S.zoom };
+          S.lastSection = sec.id;
+          layoutMap();
+        },
+        end: () => endSubDrag(),
+        click: ev => {
+          if (isDoubleTap('group:' + gid)) { S.editingGroup = gid; requestRender(); return; }
+          select(gid, ev.shiftKey);
+          layoutMap();
+        },
+      });
       region.append(label);
     }
     if (S.editingGroup !== gid) {
@@ -1927,7 +1979,9 @@ function layoutMap() {
       if (!rg) continue;
       rg.classList.toggle('selected', S.selection.has(g.id));
       // The island's 1 px border shifts its children.
-      rg.style.left = (g.rect.x - o.x - 1) + 'px'; rg.style.top = (g.rect.y - o.y - 1) + 'px';
+      const so = subOffset(g.id);
+      rg.classList.toggle('dragging', so !== ZERO);
+      rg.style.left = (g.rect.x + so.w - o.x - 1) + 'px'; rg.style.top = (g.rect.y + so.h - o.y - 1) + 'px';
       rg.style.width = g.rect.w + 'px'; rg.style.height = g.rect.h + 'px';
     }
   }

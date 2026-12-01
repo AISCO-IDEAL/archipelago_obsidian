@@ -348,3 +348,5 @@ button { cursor: default; box-shadow: none; }
 /* the claims of a heading, a list beside its one text */
 .mcol { flex: none; display: flex; flex-direction: column; gap: 10px; min-width: 216px; }
 .prow.rgrow { padding-bottom: 14px; }
+.region.dragging { box-shadow: 0 6px 12px rgba(0, 0, 0, 0.2); z-index: 5; }
+.region .glabel { cursor: grab; }
