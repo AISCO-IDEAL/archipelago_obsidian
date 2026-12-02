@@ -2201,12 +2201,31 @@ function styleItems(apply) {
   ];
 }
 
+/** The misspelled word at the caret (or the selected word) with the spell checker's suggestions; null if fine or unavailable. */
+function spellAt(ta) {
+  let wf;
+  try { wf = window.require('electron').webFrame; } catch { return null; }
+  if (!wf || !wf.isWordMisspelled) return null;
+  const v = ta.value, isW = c => /[\p{L}\p{M}'’-]/u.test(c || '');
+  let a = ta.selectionStart, b = ta.selectionEnd;
+  if (a === b) { while (a > 0 && isW(v[a - 1])) a--; while (b < v.length && isW(v[b])) b++; }
+  const w = v.slice(a, b);
+  if (!w || /\s/.test(w) || !wf.isWordMisspelled(w)) return null;
+  return { a, b, sugg: wf.getWordSuggestions(w).slice(0, 6) };
+}
+
 /** Right-click on a selection offers the styles; Ctrl+B, Ctrl+I, Ctrl+Shift+X and Ctrl+Shift+H apply them. */
 function styleable(ta) {
   ta.dataset.styleable = '1';
   ta.addEventListener('contextmenu', e => {
-    if (ta.selectionStart === ta.selectionEnd) return;   // nothing selected: the usual menu (copy, paste)
+    const sp = spellAt(ta);
+    if (ta.selectionStart === ta.selectionEnd && !sp) return;   // nothing selected, no misspelled word: the usual menu (copy, paste)
     e.preventDefault(); e.stopPropagation();
+    const fix = sp ? [
+      ...(sp.sugg.length ? sp.sugg.map(w => ({ label: w, action: () => replaceRange(ta, sp.a, sp.b, w) })) : [{ label: 'No suggestions', disabled: true }]),
+      { sep: true },
+    ] : [];
+    if (ta.selectionStart === ta.selectionEnd) return showMenu(e.clientX, e.clientY, fix.slice(0, -1));
     const clip = [
       { label: 'Cut', key: 'Ctrl+X', action: () => { ta.focus(); D.execCommand('cut'); } },
       { label: 'Copy', key: 'Ctrl+C', action: () => { ta.focus(); D.execCommand('copy'); } },
@@ -2218,7 +2237,7 @@ function styleable(ta) {
       } },
       { sep: true },
     ];
-    showMenu(e.clientX, e.clientY, [...clip, ...styleItems((k, a) => applyStyle(ta, k, a))]);
+    showMenu(e.clientX, e.clientY, [...fix, ...clip, ...styleItems((k, a) => applyStyle(ta, k, a))]);
   });
   suggestable(ta);
   ta.addEventListener('keydown', e => {
