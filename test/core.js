@@ -163,5 +163,83 @@ console.log('blocks placed in the text (format v2)');
   ok(C.getText(s, '') === 'See and {{' + r.made[1].p.cid + '}}.\n\n{{' + r.made[2].p.cid + '}}', 'removeMarkers: the markers of a deleted block go', C.getText(s, ''));
 }
 
+console.log('citations placed in the text (markers of claims with a citation)');
+{
+  const src = C.formatLine + '\n# S\n<!-- island: id=s1 x=0 y=0 -->\n\nIntro.\n\n<!-- claim: A [[x/@a|@a]] | id=c1 -->\n\n<!-- claim: Plain | id=c2 -->\n\n## G\n\nG text.\n\n<!-- claim: B | id=c3 needs=c1 -->\n\n<!-- claim: C | id=c4 -->\n';
+  const d = C.parse(src), s = d.sections[0], g = () => s.paragraphs.find(p => C.kind(p) === 'group').id;
+  ok(C.isCiteClaim(s.paragraphs.find(p => p.cid === 'c1')) && !C.isCiteClaim(s.paragraphs.find(p => p.cid === 'c2')), 'a claim with a wiki link to a literature note cites');
+  ok(C.stripCites('as shown [[x/@a|@a]] here') === 'as shown here' && C.isPureCite(s.paragraphs.find(p => p.cid === 'c1')) === false && C.isPureCite(C.newParagraph({ claim: '[[x/@a|@a]]' })), 'stripCites takes the citation out, isPureCite: nothing else in the claim');
+  C.placeBlocks(d);
+  ok(C.getText(s, g()) === 'G text.\n\n{{c1}}' && C.getText(s, '') === 'Intro.', 'a cited claim that another depends on is cited in the text of that claim\'s heading', [C.getText(s, ''), C.getText(s, g())]);
+  s.paragraphs.find(p => p.cid === 'c3').needs = [];
+  C.placeBlocks(d);
+  ok(C.getText(s, '') === 'Intro.\n\n{{c1}}' && !C.getText(s, g()).includes('{{c1}}'), 'without a claim that depends on it: in its own heading', [C.getText(s, ''), C.getText(s, g())]);
+  // the marker is always there: a deleted one comes back at the end
+  C.setText(s, '', 'Intro.');
+  C.placeBlocks(d, new Set([s.id + '|']));
+  ok(C.getText(s, '') === 'Intro.\n\n{{c1}}', 'a deleted marker of a claim cited where it stands comes back');
+  // moved into a sentence of its heading
+  C.setText(s, '', 'In{{c1}}tro.');
+  C.placeBlocks(d, new Set([s.id + '|']));
+  ok(C.getText(s, '') === 'In{{c1}}tro.' && C.placeBlocks(d) === false, 'a marker moved inside its text stays');
+  // moved to another heading that has claims: linked there
+  C.setText(s, '', 'Intro.');
+  C.setText(s, g(), 'G text. {{c1}}');
+  C.placeBlocks(d, new Set([s.id + '|' + g()]));
+  C.placeBlocks(d);
+  ok(C.getText(s, g()) === 'G text. {{c1}}' && C.getText(s, '') === 'Intro.' && s.paragraphs.filter(p => p.needs.includes('c1')).length === 1, 'moved to the text of another heading: cited there (linked to a claim of it), no longer where it stood');
+  // linked the other way round (the cited claim depends on a claim of the subsection): cited there as well
+  {
+    const dd = C.parse(src), ss = dd.sections[0];
+    ss.paragraphs.find(p => p.cid === 'c3').needs = [];
+    ss.paragraphs.find(p => p.cid === 'c1').needs = ['c4'];
+    C.placeBlocks(dd);
+    const gg = ss.paragraphs.find(p => C.kind(p) === 'group').id;
+    ok(C.getText(ss, gg) === 'G text.\n\n{{c1}}' && C.getText(ss, '') === 'Intro.', 'a claim that cites and depends on a claim of the subsection is cited there', [C.getText(ss, ''), C.getText(ss, gg)]);
+  }
+  // a note with a citation that is linked to a claim is in the paper: cited in that claim's text
+  {
+    const dn = C.parse(src + '\n<!-- notes: loose notes on the map, not part of the paper -->\n- [[x/@n1|@n1]] <!-- id=u1 to=c3 pos=1,2 -->\n- [[x/@n2|@n2]] <!-- id=u2 pos=1,2 -->\n'), sn = dn.sections[0];
+    C.placeBlocks(dn);
+    const gn = sn.paragraphs.find(p => C.kind(p) === 'group').id;
+    ok(C.getText(sn, gn).includes('{{u1}}') && !C.getText(sn, '').includes('{{u'), 'a note that cites, linked to a claim: cited in the text of that claim\'s heading', [C.getText(sn, ''), C.getText(sn, gn)]);
+    ok(!C.getText(sn, gn).includes('{{u2}}'), 'a loose note is not in the paper');
+    const sec = dn.unplaced.find(n => n.cid === 'u2');
+    sec.to = sn.sid || 's1';
+    C.placeBlocks(dn);
+    ok(C.getText(sn, '').includes('{{u2}}'), 'a note that points at a section: in the text of the section');
+    // moved to the text of another heading: it points at a claim of it
+    C.setText(sn, '', C.getText(sn, '').replace('{{u2}}', ''));
+    C.setText(sn, gn, C.getText(sn, gn) + ' {{u2}}');
+    C.placeBlocks(dn, new Set([sn.id + '|' + gn]));
+    C.placeBlocks(dn);
+    ok(dn.unplaced.find(n => n.cid === 'u2').to === 'c3' && C.getText(sn, gn).includes('{{u2}}') && !C.getText(sn, '').includes('{{u2}}'), 'a note moved to another text points at a claim of it', [C.getText(sn, ''), C.getText(sn, gn), dn.unplaced.map(n => n.to)]);
+    ok(C.lostCites(dn, sn, gn, C.getText(sn, gn).replace('{{u2}}', '')).join() === 'u2', 'the last marker of a note is a lost one');
+    C.removeMarkers(dn, ['u2']);
+    ok(!C.getText(sn, gn).includes('{{u2}}'), 'removeMarkers takes the markers of a deleted note away');
+  }
+  // a marker given to a claim that cites no more is no marker
+  const c1 = s.paragraphs.find(p => p.cid === 'c1');
+  c1.claim = C.stripCites(c1.claim) || 'A';
+  C.placeBlocks(d);
+  ok(!C.getText(s, g()).includes('{{c1}}'), 'the claim that cites no more has no marker');
+  // lostCites
+  c1.claim = 'A [[x/@a|@a]]';
+  C.placeBlocks(d);
+  const has = g();
+  ok(C.lostCites(d, s, '', 'Intro.').join() === 'c1' || C.lostCites(d, s, has, 'G text.').join() === 'c1', 'lostCites: the last marker of a cited claim');
+  const d3 = C.parse(src);
+  C.placeBlocks(d3);
+  ok(C.lostCites(d3, d3.sections[0], d3.sections[0].paragraphs.find(p => C.kind(p) === 'group').id, 'G text. {{c1}} and {{c1}}').length === 0, 'and not one that stays in the text');
+  // heading nothing to link in: the claim goes there
+  const d4 = C.parse(C.formatLine + '\n# S\n<!-- island: id=s1 x=0 y=0 -->\n\nIntro text.\n\n## G\n\nG text.\n\n<!-- claim: A [[x/@a|@a]] | id=c1 -->\n');
+  const s4 = d4.sections[0], g4 = s4.paragraphs.find(p => C.kind(p) === 'group').id;
+  C.placeBlocks(d4);
+  C.setText(s4, '', 'Intro{{c1}} text.');
+  C.placeBlocks(d4, new Set([s4.id + '|']));
+  C.placeBlocks(d4);
+  ok(C.getText(s4, '') === 'Intro{{c1}} text.' && C.groupOf(s4)[s4.paragraphs.findIndex(p => p.cid === 'c1')] === null && !C.getText(s4, g4).includes('{{c1}}'), 'a heading without a claim to link: the claim moves there', [C.getText(s4, ''), C.getText(s4, g4)]);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

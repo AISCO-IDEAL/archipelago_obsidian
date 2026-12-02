@@ -362,3 +362,27 @@ button { cursor: default; box-shadow: none; }
 .pview .pblk-x { position: absolute; top: 2px; right: 2px; z-index: 3; display: none; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%;
   background: var(--hover); color: var(--secondary); font: 13px/18px var(--sans); text-align: center; cursor: pointer; }
 .pview .pblk:hover .pblk-x { display: block; }
+.pchip.cite { color: #1971c2; background: rgba(25, 113, 194, 0.12); }
+.dlg-back { position: absolute; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.25); }
+.dlg { max-width: 420px; padding: 16px 18px; border-radius: 10px; background: var(--paper); box-shadow: 0 8px 30px rgba(0, 0, 0, 0.3); display: flex; flex-direction: column; gap: 14px; }
+.dlg-msg { font: 13px/1.4 var(--sans); }
+.dlg-btns { display: flex; flex-direction: column; gap: 6px; }
+.dlg-btns button { padding: 6px 10px; border-radius: 6px; border: 1px solid var(--hairline); background: var(--well); cursor: pointer; font: 12px var(--sans); text-align: left; }
+.dlg-btns button:hover { background: var(--hover); }
+.dlg-btns button.danger { color: #e03131; }
+/* the text of a heading while it is edited: its markers coloured (the backdrop has the same text, which is not seen) */
+.pwrap .pedit { position: relative; z-index: 1; background: transparent; overflow-wrap: anywhere; }
+.phl { display: none; position: absolute; inset: 0; z-index: 0; padding: 2px 5px; font: 13px/1.35 var(--serif); white-space: pre-wrap; overflow-wrap: anywhere;
+  tab-size: 4; color: transparent; pointer-events: none; overflow: hidden; }
+.pwrap:focus-within .phl { display: block; }
+.phl .mk { border-radius: 4px; background: rgba(var(--hue), 0.2); box-shadow: 0 0 0 1px rgba(var(--hue), 0.35); }
+.phl .mk.cite { background: rgba(25, 113, 194, 0.18); box-shadow: 0 0 0 1px rgba(25, 113, 194, 0.4); }
+.pview .pchip { cursor: grab; }
+.pghost { position: absolute; z-index: 60; pointer-events: none; padding: 1px 8px; border-radius: 9px; background: var(--paper); box-shadow: 0 3px 10px rgba(0, 0, 0, 0.3); font: 11px/17px var(--mono); }
+.pcaret { position: absolute; z-index: 60; width: 2px; margin-left: -1px; background: var(--accent); pointer-events: none; }
+/* while a text is edited, the blocks in it stay in view below it */
+.pdock { display: none; margin-top: 6px; }
+.pwrap:focus-within .pdock { display: block; }
+.pdock:empty { display: none !important; }
+.pdock > .pblock { margin: 4px 0; opacity: 0.9; }
+.phl .mk { cursor: grab; }

@@ -325,6 +325,8 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
     await ev(`T.ui().shadow.activeElement.blur()`); await sleep(200);
     await ev(`T.q('.pview .pblk').scrollIntoView({ block: 'center' })`);
     ok(await ev(`(() => { const b = T.q('.pview .pblk'), r = b.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2; const ta = T.ui().shadow.elementsFromPoint(x, y).find(e => e.classList && e.classList.contains('pedit')); return !!ta; })()`), 'the text field lies on top of it (clicks are handed on to the block)');
+    ok(await ev(`(() => { const w = T.q('.pview .pblk').closest('.pwrap'), t = w.querySelector('.pedit'); t.focus(); return true; })()`) && await waitFor('(() => { const d = T.qa(".pdock").find(x => x.querySelector(".pfig img")); return !!d && d.getBoundingClientRect().height > 20; })()', 3000), 'while the text is edited, its blocks stay in view below it');
+    await ev(`T.ui().shadow.activeElement.blur()`);
     ok(await waitFor('T.qa(".pfig img").some(i => i.naturalWidth > 0)', 5000), 'which Prose shows');
     await ev('T.ui().undo()');
     await ev(`(() => { const t = T.qa('.pedit')[0]; t.focus(); })()`);
@@ -347,6 +349,64 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
       ok(!/\{\{c[a-z0-9]+\}\}$/.test(await ev(`T.ui().shadow.activeElement.value`)), 'Backspace removes the marker whole');
       ok(await U('(() => { const b = S.doc.sections.flatMap(s => s.paragraphs).filter(p => p.text === "$$ a+b $$")[0]; return !!b && !S.doc.sections.flatMap(s => s.paragraphs).some(p => p.needs.includes(b.cid)); })()'), 'and the link of its block with the claim: the block is on the Map only');
       await ev(`T.ui().shadow.activeElement.blur()`);
+    }
+    // the citation of a claim has a marker (blue) in the text; its last one is not deleted without asking
+    {
+      const c1 = await ev('T.para("c1").claim');
+      await ev(`T.ui().testEdit(d => { const p = d.sections.flatMap(s => s.paragraphs).find(p => p.cid === "c1"); p.claim += " [[lit/@smith2020|@smith2020]]"; })`);
+      await waitFor('T.ui().S.doc.sections.flatMap(s => s.paragraphs).some(p => p.cid === "c1")');
+      await settle();
+      const pid = await ev('T.para("c1").id');
+      ok(/\{\{c1\}\}$/.test(await ev('T.body("c1")')), 'a claim that cites has its marker at the end of the text of its heading', await ev('T.body("c1")'));
+      ok(await waitFor('T.qa(".pchip.cite").length === 1 && T.q(".pchip.cite").textContent.includes("@smith2020")'), 'shown as a blue chip with the key');
+      const focusEnd = () => ev(`(() => { const t = T.q('.prow[data-ids~="${pid}"] .pedit'); t.focus(); t.setSelectionRange(t.value.length, t.value.length); })()`);
+      await focusEnd();
+      await key('Backspace');
+      ok(await waitFor('T.qa(".dlg-btns button").map(b => b.textContent).join("|") === "Delete the whole claim|Only remove the citation from the claim|Cancel"'), 'Backspace over the last marker asks what to do with the claim', await ev('T.qa(".dlg-btns button").map(b => b.textContent)'));
+      ok(/\{\{c1\}\}$/.test(await ev(`T.q('.prow[data-ids~="${pid}"] .pedit').value`)), 'and the text is as it was meanwhile');
+      await ev('T.qa(".dlg-btns button").find(b => b.textContent === "Cancel").click()');
+      await settle();
+      ok(await ev('T.qa(".dlg-back").length === 0') && /\{\{c1\}\}$/.test(await ev('T.body("c1")')) && (await ev('T.para("c1").claim')).includes('@smith2020'), 'Cancel changes nothing');
+      await focusEnd();
+      await key('Backspace');
+      await waitFor('T.qa(".dlg-btns button").length === 3');
+      await ev('T.qa(".dlg-btns button").find(b => b.textContent.startsWith("Only remove")).click()');
+      await settle();
+      ok(!(await ev('T.body("c1")')).includes('{{c1}}') && await ev('T.para("c1").claim') === c1, 'Only remove the citation: the claim stays, without it, and without a marker', [await ev('T.body("c1")'), await ev('T.para("c1").claim')]);
+      await ev(`T.ui().shadow.activeElement && T.ui().shadow.activeElement.blur()`);
+    }
+    // markers can be taken in the shown text and put down elsewhere in it; while the text is edited they are coloured; a cut is a move
+    {
+      await ev(`T.ui().testEdit(d => { const p = d.sections.flatMap(s => s.paragraphs).find(p => p.cid === "c1"); p.claim += " [[lit/@smith2020|@smith2020]]"; })`);
+      await settle();
+      const pid = await ev('T.para("c1").id'), sel = `.prow[data-ids~="${pid}"] .pedit`;
+      await ev(`(() => { const t = T.q('${sel}'); t.focus(); t.value = 'Alpha beta gamma delta.\\n\\nSecond paragraph. {{c1}}'; t.dispatchEvent(new Event('input')); })()`);
+      await settle();
+      ok(await ev(`(() => { const m = T.q('.prow[data-ids~="${pid}"] .phl .mk.cite'); return !!m && getComputedStyle(m).backgroundColor !== 'rgba(0, 0, 0, 0)' && m.textContent === '{{c1}}'; })()`), 'while the text is edited its marker is coloured');
+      // a cut is a move: no question, the marker is there again (it comes back where it stands)
+      await ev(`(() => { const t = T.q('${sel}'); t.focus(); const i = t.value.indexOf('{{c1}}'); t.setSelectionRange(i, i + 6); document.execCommand('cut'); })()`);
+      await sleep(700);
+      ok(await ev('T.qa(".dlg-back").length === 0') && /\{\{c1\}\}/.test(await ev('T.body("c1")')), 'Ctrl+X on a marker does not ask', await ev('T.body("c1")'));
+      await ev(`(() => { const t = T.q('${sel}'); t.focus(); t.value = 'Alpha beta gamma delta.\\n\\nSecond paragraph. {{c1}}'; t.dispatchEvent(new Event('input')); t.blur(); })()`);
+      await settle();
+      const chip = await ev(`T.box(T.q('.prow[data-ids~="${pid}"] .pview .pchip.cite'))`);
+      const to = await ev(`(() => { const sp = T.q('.prow[data-ids~="${pid}"] .pview [data-ss="0"]'), n = sp.firstChild, r = document.createRange(); r.setStart(n, 6); r.setEnd(n, 7); const b = r.getBoundingClientRect(); return { x: b.left + 1, y: b.top + b.height / 2 }; })()`);
+      await dragTo(chip, to);
+      await settle();
+      ok(await ev('T.body("c1")') === 'Alpha {{c1}}beta gamma delta.\n\nSecond paragraph.', 'a marker taken in the shown text and put down in a word of it is there', await ev('T.body("c1")'));
+      ok(await ev('T.qa(".dlg-back").length === 0'), 'without a question');
+      // while edited, a marker is taken the same way (coloured on the backdrop), and the text can go on
+      await ev(`(() => { const t = T.q('${sel}'); t.focus(); t.setSelectionRange(0, 0); })()`);
+      await sleep(200);
+      const mk = await ev(`T.box(T.q('.prow[data-ids~="${pid}"] .phl .mk.cite'))`);
+      const to2 = await ev(`(() => { const sp = T.q('.prow[data-ids~="${pid}"] .phl [data-ss="0"]'), n = sp.firstChild, r = document.createRange(); r.setStart(n, 0); r.setEnd(n, 1); const b = r.getBoundingClientRect(); return { x: b.left + 1, y: b.top + b.height / 2 }; })()`);
+      await dragTo(mk, to2);
+      await settle();
+      ok(await ev('T.body("c1")') === '{{c1}}Alpha beta gamma delta.\n\nSecond paragraph.', 'a marker taken while the text is edited', await ev('T.body("c1")'));
+      ok(await ev(`T.ui().shadow.activeElement === T.q('${sel}')`), 'the text keeps the focus');
+      // back to the claim as it was
+      await ev(`T.ui().testEdit(d => { const p = d.sections.flatMap(s => s.paragraphs).find(p => p.cid === "c1"); p.claim = p.claim.replace(" [[lit/@smith2020|@smith2020]]", ""); })`);
+      await settle();
     }
     await ev('T.ui().setLevel("map")'); await waitFor('!!T.q("#map")');
     await settle();

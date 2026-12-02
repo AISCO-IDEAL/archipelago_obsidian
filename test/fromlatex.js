@@ -177,5 +177,38 @@ console.log('blocks in the text (format v2)');
   ok(C.getText(d3.sections[0], '') === 'Intro after it.' && para(d3, 'c1').needs.length === 0 && para(d3, 'c4'), 'removed from a paragraph in the .tex: the marker and its link go, the block stays on the Map', C.getText(d3.sections[0], ''));
 }
 
+console.log('citations in the text (format v2)');
+{
+  const src = C.formatLine + '\n# S\n<!-- island: id=s1 x=0 y=0 -->\n\nSome text{{c5}}. More here and end.\n\n{{c6}}\n\n## G\n\nG text.\n\n<!-- claim: Source [[x/@a2020|@a2020]] | id=c5 -->\n\n<!-- claim: Other [[x/@b|@b]] and words | id=c6 -->\n';
+  const o = { template: '{{body}}' }, d = C.parse(src);
+  C.placeBlocks(d);
+  const base = C.serialize(d), tex = L.toLatex(d, o).tex;
+  ok(tex.includes('%% cite c6\n\\cite{b}%'), 'the citation of a claim is \\cite where its marker stands, with a comment line that names the claim', tex);
+  ok(/G text\.\n%% apg s1\/4\n%\n%% cite c5\n\\cite\{a2020\}%\n%% apg s1\/5\n%\n%% cite c6\n\\cite\{b\}%\n%% apg end/.test(tex), 'a paragraph of nothing but citations follows the one before it without a blank line');
+  const d1 = C.parse(base), r1 = F.importTex(d1, { ...o, theirs: tex });
+  ok(r1.changed === 0 && C.serialize(d1) === base, 'its own export changes nothing', r1.report);
+  // the markers inside the text
+  const d2 = C.parse(C.formatLine + '\n# S\n<!-- island: id=s1 x=0 y=0 -->\n\nSome{{c5}} text. After.\n\n<!-- claim: Source [[x/@a2020|@a2020]] | id=c5 -->\n');
+  C.placeBlocks(d2);
+  const b2 = C.serialize(d2), t2 = L.toLatex(d2, o).tex;
+  ok(t2.includes('Some%\n%% cite c5\n\\cite{a2020}%\n text. After.'), 'inside a sentence: no blank, no space is added', t2);
+  // moved in the .tex (to the end of the paragraph)
+  const moved = t2.replace('Some%\n%% cite c5\n\\cite{a2020}%\n text. After.', 'Some text. After.%\n%% cite c5\n\\cite{a2020}%\n');
+  const d3 = C.parse(b2), r3 = F.importTex(d3, { ...o, theirs: moved, base: t2 });
+  ok(C.getText(d3.sections[0], '') === 'Some text. After.{{c5}}', 'moved in the .tex: its marker moves', [C.getText(d3.sections[0], ''), r3.report]);
+  ok(!C.getText(d3.sections[0], '').includes('[[') && para(d3, 'c5').claim === 'Source [[x/@a2020|@a2020]]', 'and the citation is not a second one in the text');
+}
+
+console.log('a note with a citation in the text (format v2)');
+{
+  const src = C.formatLine + '\n# S\n<!-- island: id=s1 x=0 y=0 -->\n\nWords here.\n\n<!-- claim: Claim | id=c1 -->\n\n<!-- notes: loose notes on the map, not part of the paper -->\n- [[x/@n1|@n1]] <!-- id=u1 to=c1 pos=1,2 -->\n';
+  const o = { template: '{{body}}' }, d = C.parse(src);
+  C.placeBlocks(d);
+  const base = C.serialize(d), tex = L.toLatex(d, o).tex;
+  ok(tex.includes('%% cite u1\n\\cite{n1}%'), 'a linked note that cites is cited where its marker stands', tex);
+  const d1 = C.parse(base), r1 = F.importTex(d1, { ...o, theirs: tex });
+  ok(r1.changed === 0 && C.serialize(d1) === base, 'its own export changes nothing', r1.report);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

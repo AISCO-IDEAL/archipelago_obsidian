@@ -479,14 +479,15 @@
 
   function segments(d, ctx) {
     const out = [];
+    const v2 = C.isV2(d);   // format v2: blocks and the citations of claims are in the paper where their markers stand (core.js)
     // Where the papers linked in a claim (or in a note) are cited: with a link (the claim or subsection depends on the paper's
     // claim: `needs=`; a note points at it: `to=`) at the end of the subsection that is linked; without one, where the claim is.
     const sources = new Map();   // id of a claim or note -> { keys, cid, claim }
     for (const s of d.sections) for (const p of s.paragraphs) {
       const kd = C.kind(p);
-      if (p.cid && (kd === 'prose' || kd === 'group')) { const keys = citesIn(p.claim); if (keys.length) sources.set(p.cid, { keys, cid: p.cid, claim: p.claim }); }
+      if (!v2 && p.cid && (kd === 'prose' || kd === 'group')) { const keys = citesIn(p.claim); if (keys.length) sources.set(p.cid, { keys, cid: p.cid, claim: p.claim }); }
     }
-    for (const n of d.unplaced) { const keys = n.cid ? citesIn(n.text) : []; if (keys.length) sources.set(n.cid, { keys, cid: n.cid, claim: n.text }); }
+    for (const n of d.unplaced) { const keys = !v2 && n.cid ? citesIn(n.text) : []; if (keys.length) sources.set(n.cid, { keys, cid: n.cid, claim: n.text }); }
     const incoming = new Map(), routed = new Set();   // target id (claim, subsection or section id) -> sources
     const route = (target, from) => { if (!incoming.has(target)) incoming.set(target, []); incoming.get(target).push(sources.get(from)); routed.add(from); };
     for (const s of d.sections) for (const p of s.paragraphs) for (const n of p.needs) if (p.cid && n !== p.cid && sources.has(n)) route(p.cid, n);
@@ -494,19 +495,46 @@
     const plan = C.plan(d);   // blocks that are switched off are not in the paper (core.js)
     // Format v2: a block is in the paper where its markers stand in the text (core.js), each time with a label of its own
     // (`fig:c12`, then `fig:c12-2`, …). The block itself is no piece of the body.
-    const v2 = C.isV2(d), blocks = v2 ? C.blocksById(d) : new Map(), times = new Map();
+    const blocks = v2 ? C.blocksById(d) : new Map(), times = new Map();
     const blockTex = (b, key) => {
       const k = C.kind(b);
       return k === 'figure' ? figureBlock(b, key, ctx) : k === 'table' ? tableBlock(b, key, ctx) : equationBlock(b, key);
     };
-    const placed = text => C.splitMarkers(text, blocks).map(x => {
-      if (typeof x === 'string') return C.trimmed(x) ? proseText(C.trimmed(x), ctx) : '';
-      const b = blocks.get(x.cid).p;
-      if (plan.hidden.has(b.id)) return '';
-      const n = (times.get(x.cid) || 0) + 1;
-      times.set(x.cid, n);
-      return blockTex(b, n === 1 ? x.cid : x.cid + '-' + n);
-    }).filter(Boolean).join('\n');
+    // A claim's citation is `\cite{…}` where its marker stands, in the text around it, with a comment line of its own before it that
+    // names the claim (`%% cite c5`: a comment line does not end a paragraph), so that it is known again when it is moved.
+    const placed = text => {
+      const cites = [], run = [], out = [];
+      const flush = () => {
+        if (!run.length) return;
+        let s = run.join('');
+        run.length = 0;
+        // a paragraph of nothing but citations belongs to the one before it
+        s = s.replace(/\n[ \t]*\n[ \t]*((?:APGCITE\d+Q[ \t]*)+)(?=\n[ \t]*\n|\s*$)/g, ' $1');
+        let tex = C.trimmed(s) ? proseText(C.trimmed(s), ctx) : '';
+        tex = tex.replace(/APGCITE(\d+)Q/g, (all, i) => cites[+i]);
+        if (tex) out.push(tex);
+      };
+      for (const x of C.splitMarkers(text, blocks)) {
+        if (typeof x === 'string') { run.push(x); continue; }
+        const it = blocks.get(x.cid), b = it.p;
+        if (it.cite) {
+          const keys = citesIn(it.note ? b.text : b.claim);
+          keys.forEach(k => ctx.cites.add(k));
+          cites.push('%\n%% cite ' + x.cid + '\n\\cite{' + keys.join(',') + '}%\n');
+          run.push('APGCITE' + (cites.length - 1) + 'Q');
+          continue;
+        }
+        flush();
+        if (plan.hidden.has(b.id)) continue;
+        const n = (times.get(x.cid) || 0) + 1;
+        times.set(x.cid, n);
+        out.push(blockTex(b, n === 1 ? x.cid : x.cid + '-' + n));
+      }
+      flush();
+      return out.join('\n').replace(/\s+$/, '');
+    };
+    /** The keys that the markers of a text cite. */
+    const placedCites = text => C.markersIn(text, blocks).flatMap(cid => { const it = blocks.get(cid); return it.cite ? citesIn(it.note ? it.p.text : it.p.claim) : []; });
     d.sections.forEach((s, si) => {
       const sk = s.sid || 's#' + (si + 1), secOff = plan.secOff.has(s.id);
       if (!secOff) out.push({ key: sk, kind: 'section', tex: marker(sk) + '\n\\section{' + inline(C.trimmed(s.title), ctx) + '}' + (s.sid ? '\n\\label{sec:' + s.sid + '}' : '') });
@@ -528,6 +556,7 @@
       };
       const closeTo = lvl => { while (boxes.length > 1 && boxes[boxes.length - 1].level >= lvl) flush(boxes.pop()); };
       const claimOf = p => {
+        if (v2) return;   // cited where the markers are
         const keys = routed.has(p.cid) ? [] : citesIn(p.claim);   // a claim that is linked to something is cited there
         keys.forEach(k => ctx.cites.add(k));
         if (keys.length) boxes[boxes.length - 1].claims.push({ keys, cid: p.cid, claim: p.claim });
@@ -573,8 +602,14 @@
         else if (k === 'table') tex = tableBlock(p, key, ctx);
         else if (k === 'equation') tex = equationBlock(p, key);
         else if (C.trimmed(p.text) === '') { addPulled(p); return; }   // a claim without prose yet is not in the paper
+        else if (v2 && /^\s*(?:\{\{[^{}\s]+\}\}\s*)+$/.test(p.text) && C.markersIn(p.text, blocks).length && C.markersIn(p.text, blocks).every(c => blocks.get(c).cite) && out.length && out[out.length - 1].kind === 'prose') {
+          // a paragraph of nothing but citations follows the paragraph before it without a blank line: "text. [1]" (it stays a piece of its own)
+          out.push({ key, kind: 'prose', tex: marker(key, p.claim) + '\n' + placed(p.text), cites: placedCites(p.text), join: true });
+          addPulled(p);
+          return;
+        }
         else tex = v2 ? placed(p.text) : proseText(p.text, ctx);
-        out.push({ key, kind: k, tex: marker(key, p.claim) + '\n' + tex, cites: k === 'prose' ? citesIn(p.text) : [] });
+        out.push({ key, kind: k, tex: marker(key, p.claim) + '\n' + tex, cites: k === 'prose' ? citesIn(p.text).concat(v2 ? placedCites(p.text) : []) : [] });
         addPulled(p);
       });
       closeTo(2);
@@ -666,7 +701,7 @@
     const segs = segments(d, ctx);
     const markers = opts.markers !== false;
     const strip = t => (markers ? t : t.split('\n').filter(l => !l.startsWith('%% apg ')).join('\n'));
-    const body = segs.map(sg => strip(sg.tex)).join('\n\n');
+    const body = segs.reduce((acc, sg, i) => acc + (i ? (sg.join ? '\n' : '\n\n') : '') + strip(sg.tex), '');
     const bibFiles = opts.bibFiles || [];
     const author = front(d, 'author'), date = front(d, 'date');
     for (const b of bibFiles) if (/[\s,%#{}]/.test(b)) ctx.warnings.push({ key: '', text: `BibTeX cannot use the file name ${b}.bib (blanks or special characters): rename it` });
@@ -750,5 +785,6 @@
     d.frontLines = fl;
   }
 
+  C.setCiteKeys(citesIn);   // the model asks which claims cite with the reader of the LaTeX
   return { BUILTIN, toLatex, imageWidthIn, inline, proseText, citation, figureBlock, tableBlock, equationBlock, citesIn, cssColor, SECTIONING, ESC, escape, fill, bibKeys, bibEntries, bibFromNote, wikiCitation, keyAtLine, logErrors, front, setFront, babelName, segments };
 });

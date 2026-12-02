@@ -286,6 +286,14 @@
     return out;
   }
 
+  /** The citations of claims in a text, as latex.js writes them: a comment line `%% cite c5` and the `\cite{…}` after it (with the
+   *  `%` before and after that keep the spacing around it): [{ at, end, cid }]. */
+  function citeMarks(text) {
+    const out = [];
+    for (const m of String(text || '').matchAll(/%[ \t]*\n%% cite (\S+)[ \t]*\n\\cite(?:\[[^\]]*\]){0,2}\{[^}]*\}%?[ \t]*\n?/g)) out.push({ at: m.index, end: m.index + m[0].length, cid: m[1] });
+    return out;
+  }
+
   /** The document's pieces by key: sections and paragraphs, keyed as latex.js keys them. */
   function itemsOf(d) {
     const items = new Map();
@@ -376,12 +384,14 @@
         const marks = [];
         if (v2) {
           let out = '', at = 0;
-          for (const e of labelledEnvs(body)) {
-            if (!blocks.has(e.cid)) continue;
+          const found = [...labelledEnvs(body).filter(e => blocks.has(e.cid) && !blocks.get(e.cid).cite), ...citeMarks(body).filter(e => blocks.has(e.cid) && blocks.get(e.cid).cite)]
+            .sort((a, b) => a.at - b.at);
+          for (const e of found) {
+            if (e.at < at) continue;
             out += body.slice(at, e.at) + 'APGMARK' + marks.length + 'Q';
             at = e.end;
             marks.push(e);
-            takeBlock(e);
+            if (e.env) takeBlock(e);
           }
           src = out + body.slice(at);
         }
@@ -476,7 +486,7 @@
     }
     for (const s of d.sections) { if (drop.size) s.paragraphs = s.paragraphs.filter(p => !drop.has(p)); C.normalizeGroups(s); }
     // a block that was moved to another text, or removed from one, in the .tex: its links follow its markers
-    if (v2 && C.placeBlocks(d, true)) note('applied', '', 'Figures, tables or equations were moved or removed in the .tex: their links on the Map follow');
+    if (v2 && C.placeBlocks(d, true)) { C.placeBlocks(d); note('applied', '', 'Figures, tables, equations or citations were moved or removed in the .tex: their links on the Map follow'); }
     return { changed, report, preamble };
   }
 

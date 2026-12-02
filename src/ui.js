@@ -968,6 +968,7 @@ function deleteSelection() {
       s.paragraphs = s.paragraphs.filter(p => !sel.has(p.id));
       C.normalizeGroups(s);
     }
+    for (const i of S.doc.unplaced) if (sel.has(i.id)) gone.add(i.cid);
     S.doc.unplaced = S.doc.unplaced.filter(i => !sel.has(i.id));
     dropRefs([...gone]);
   });
@@ -2114,18 +2115,25 @@ const bulletsMarkdown = shown => mapLines(shown, m => (m.marker === '• ' ? '- 
 // ---- text styles (bold, italic, strike-through, highlight, colour, comment) ----
 
 /** A text as DOM, styles shown and markers hidden (see richtext.js). */
-function richNodes(text) {
-  return Rich.spans(text).filter(p => !p.mk).map(p => {
+function richNodes(text, base) {
+  let pos = 0;
+  return Rich.spans(text).flatMap(p => {
+    const at = pos;
+    pos += p.t.length;
+    if (p.mk) return [];
+    // `base`: where the text starts in the text field. Every piece then says where its source is (data-ss, length data-sl; data-plain:
+    // what is shown is the source, character by character), so that a point in the shown text can be turned into a place in the source
+    const mark = el => { if (base !== undefined) { el.dataset.ss = String(base + at); el.dataset.sl = String(p.t.length); if (!p.link) el.dataset.plain = '1'; } return el; };
     if (p.link) {
       // a link to a note, a literature note (a citation) or a web page; Ctrl+click opens it (in Prose a plain click does)
-      return h('span', { class: 'r-link' + (p.cite ? ' r-cite' : ''), title: p.link + ' (Ctrl+click to open)', data: { link: p.link, url: p.url ? '1' : '' } }, p.cite ? '@' + p.cite : p.label);
+      return [mark(h('span', { class: 'r-link' + (p.cite ? ' r-cite' : ''), title: p.link + ' (Ctrl+click to open)', data: { link: p.link, url: p.url ? '1' : '' } }, p.cite ? '@' + p.cite : p.label))];
     }
     const cls = [p.b && 'r-b', p.i && 'r-i', p.s && 'r-s', p.c && 'r-c', p.code && 'r-code', p.bg && 'r-hl'].filter(Boolean).join(' ');
-    if (!cls && !p.color) return D.createTextNode(p.t);
+    if (!cls && !p.color) return [base === undefined ? D.createTextNode(p.t) : mark(h('span', {}, p.t))];
     const el = h('span', { class: cls, title: p.c ? 'Comment' : null }, p.t);
     if (p.color) el.style.color = p.color;
     if (p.bg) el.style.background = p.bg;
-    return el;
+    return [mark(el)];
   });
 }
 
@@ -2338,7 +2346,13 @@ function textEditor(sid, gid, ids) {
   const view = h('div', { class: 'pview' });
   // A click on a link of the shown text opens it (the invisible text field lies on top, so it is asked by position).
   ta.addEventListener('mousedown', e => {
-    if (e.button !== 0 || shadow.activeElement === ta) return;
+    if (e.button === 0 && shadow.activeElement === ta) {
+      // while it is edited, a marker (coloured on the backdrop) is taken the same way: a drag; a click puts the caret as it always did
+      const mk = [...hl.querySelectorAll('.mk')].find(m => { const r = m.getBoundingClientRect(); return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom; });
+      if (mk) { e.preventDefault(); dragMarker(e, mk, ta); }
+      return;
+    }
+    if (e.button !== 0) return;
     // the field lies on top of the shown text, and of the blocks in it: a click on a block is the block's (a table cell, the image)
     const blk = shadow.elementsFromPoint(e.clientX, e.clientY).find(x => x !== ta && view.contains(x) && x.closest('.pblk'));
     if (blk) {
@@ -2346,6 +2360,8 @@ function textEditor(sid, gid, ids) {
       if (/^(INPUT|TEXTAREA)$/.test(blk.tagName)) blk.focus(); else blk.click();
       return;
     }
+    const chip = shadow.elementsFromPoint(e.clientX, e.clientY).find(x => x !== ta && view.contains(x) && x.classList.contains('pchip') && x.dataset.at !== undefined);
+    if (chip) { e.preventDefault(); dragMarker(e, chip, ta); return; }
     const hit = [...view.querySelectorAll('.r-link')].find(l => [...l.getClientRects()].some(r => e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom));
     if (hit) { e.preventDefault(); openLink({ link: hit.dataset.link, url: !!hit.dataset.url }); }
   });
@@ -2359,8 +2375,30 @@ function textEditor(sid, gid, ids) {
     const l = linkAtOffset(ta.value, ta.selectionStart);
     if (l) openLink(l);
   });
+  // Whether the edit that is coming takes a marker away on purpose: Backspace and Delete ask when it is the last marker of a citation.
+  // Anything else (a cut, typing over a selection, a drag of the chip) is taken as a move and does not.
+  let asking = false;
   const ph = ta.placeholder;
-  const paint = () => view.replaceChildren(...(ta.value ? markedNodes(ta.value, sid) : [h('span', { class: 'ph' }, ph)]));
+  // While the field is edited its markers are shown as what they are: a coloured backdrop (the field's text lies on top of it)
+  const hl = h('div', { class: 'phl' });
+  const paintHl = () => {
+    const blocks = C.blocksById(S.doc);
+    let at = 0;
+    hl.replaceChildren(...C.splitMarkers(ta.value, blocks).flatMap(x => {
+      const start = at;
+      if (typeof x === 'string') { at += x.length; return x ? [h('span', { data: { ss: String(start), sl: String(x.length), plain: '1' } }, x)] : []; }
+      const mk = C.markerOf(x.cid);
+      at += mk.length;
+      return [h('span', { class: 'mk' + (blocks.get(x.cid).cite ? ' cite' : ''), data: { cid: x.cid, at: String(start), len: String(mk.length) } }, mk)];
+    }));
+  };
+  // while the field is edited, the blocks of its text stay in view below it (the field cannot show them between its lines)
+  const dock = h('div', { class: 'pdock' });
+  const paintDock = () => {
+    const blocks = C.blocksById(S.doc), off = C.plan(S.doc).hidden;
+    dock.replaceChildren(...C.markersIn(ta.value, blocks).map(cid => blocks.get(cid)).filter(it => !it.cite && !off.has(it.p.id)).map(it => proseBlock(it.p, C.kind(it.p), sid)));
+  };
+  const paint = () => { paintHl(); paintDock(); view.replaceChildren(...(ta.value ? markedNodes(ta.value, sid) : [h('span', { class: 'ph' }, ph)])); };
   paint();
   styleable(ta);
   const sync = () => {
@@ -2370,6 +2408,22 @@ function textEditor(sid, gid, ids) {
       const a = ta.selectionStart, e = ta.selectionEnd;
       ta.value = shown;
       ta.setSelectionRange(a, e);
+    }
+    // the last marker of a citation taken out of the text (not cut: a cut is a move, the marker comes back where it is pasted):
+    // the edit is not made, the claim is asked about
+    const sec0 = section(sid);
+    const ask = asking && !ta._noAsk;
+    asking = false;
+    if (ask && sec0 && C.isV2(S.doc)) {
+      const lost = C.lostCites(S.doc, sec0, gid, bulletsMarkdown(ta.value));
+      if (lost.length) {
+        const keep = C.getText(sec0, gid);
+        ta.value = bulletsDisplay(keep);
+        drafts.set(key, ta.value);
+        paint(); autosize(ta);
+        askLostCites(lost);
+        return;
+      }
     }
     drafts.set(key, ta.value);
     let absorbed = null;
@@ -2400,6 +2454,7 @@ function textEditor(sid, gid, ids) {
   ta.addEventListener('input', sync);
   // A marker is one thing: Backspace and Delete remove it whole, the arrow keys step over it, nothing is typed into it.
   ta.addEventListener('keydown', e => {
+    if (e.key === 'Backspace' || e.key === 'Delete') asking = true;
     if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey || ta.selectionStart !== ta.selectionEnd) return;
     const pos = ta.selectionStart, ms = markerRanges(ta.value);
     const before = ms.find(r => pos > r.a && pos <= r.b), after = ms.find(r => pos >= r.a && pos < r.b);
@@ -2440,7 +2495,7 @@ function textEditor(sid, gid, ids) {
       }
     }
   });
-  return h('div', { class: 'pwrap' }, view, ta);
+  return h('div', { class: 'pwrap' }, hl, view, ta, dock);
 }
 
 /** Where the markers of blocks stand in a text: [{ a, b, cid }]. */
@@ -2454,22 +2509,158 @@ function markerRanges(text) {
  *  through). Blanks next to a block are dropped: the block is a paragraph of its own. */
 function markedNodes(text, sid) {
   const blocks = C.blocksById(S.doc), parts = C.splitMarkers(text, blocks), off = C.plan(S.doc).hidden;
+  let at = 0;   // where the part starts in `text`
   return parts.flatMap((x, i) => {
+    const start = at;
     if (typeof x === 'string') {
+      at += x.length;
       // what follows a block starts on a line of its own: the blanks between are dropped
-      const s = i > 0 ? x.replace(/^\s+/, '') : x;
-      return s ? richNodes(s) : [];
+      const prev = parts[i - 1], afterBlock = i > 0 && prev && typeof prev !== 'string' && !blocks.get(prev.cid).cite;
+      const s = afterBlock ? x.replace(/^\s+/, '') : x;
+      return s ? richNodes(s, start + x.length - s.length) : [];
     }
-    const b = blocks.get(x.cid).p;
-    if (off.has(b.id)) return [blockChip(b)];
+    at += C.markerOf(x.cid).length;
+    const it = blocks.get(x.cid), b = it.p;
+    // a chip can be taken and put somewhere else in the text (or in the text of another heading)
+    const grab = chip => { chip.dataset.cid = x.cid; chip.dataset.at = String(start); chip.dataset.len = String(C.markerOf(x.cid).length); return chip; };
+    if (it.cite) return [grab(citeChip(b))];
+    if (off.has(b.id)) return [grab(blockChip(b))];
     // the marker stays (a chip, where it stands in the text) and the block is shown right below it
     const el = proseBlock(b, C.kind(b), sid);
     el.classList.add('pblk');
     const rm = h('button', { class: 'pblk-x', title: 'Take this out of the text (the block stays on the Map)', onclick: ev => { ev.stopPropagation(); unplaceBlock(x.cid); } }, '×');
     el.append(rm);
-    return [blockChip(b), el];
+    return [grab(blockChip(b)), el];
   });
 }
+
+/** The place in the source of a text field for a point on the screen, in the shown text of `view`: { off, x, y, h } (the line at
+ *  which the caret would stand), or null when there is no text. */
+function sourceAt(view, px, py) {
+  const walker = D.createTreeWalker(view, 4), range = D.createRange();   // 4: text nodes
+  let best = null;
+  const consider = (off, rects, side) => {
+    for (const r of rects) {
+      if (!r.height) continue;
+      const dy = py < r.top ? r.top - py : py > r.bottom ? py - r.bottom : 0, x = side === 'l' ? r.left : r.right, d = dy * 1000 + Math.abs(px - x);
+      if (!best || d < best.d) best = { d, off, x, y: r.top, h: r.height };
+    }
+  };
+  for (let n; (n = walker.nextNode());) {
+    const el = n.parentElement && n.parentElement.closest('[data-ss]');
+    if (!el || !view.contains(el) || n.parentElement.closest('.pblk')) continue;
+    const ss = +el.dataset.ss, sl = +el.dataset.sl;
+    range.selectNodeContents(n);
+    const box = range.getBoundingClientRect();
+    if (py < box.top - 30 || py > box.bottom + 30) continue;
+    if (el.dataset.plain === '1') {
+      for (let i = 0; i < n.length; i++) {
+        range.setStart(n, i); range.setEnd(n, i + 1);
+        const rs = [...range.getClientRects()];
+        consider(ss + i, rs, 'l');
+        if (i === n.length - 1) consider(ss + i + 1, rs, 'r');
+      }
+    } else {
+      range.selectNodeContents(n);
+      const rs = [...range.getClientRects()];
+      if (rs.length) { consider(ss, [rs[0]], 'l'); consider(ss + sl, [rs[rs.length - 1]], 'r'); }
+    }
+  }
+  return best;
+}
+
+/** A marker chip of the shown text is taken with the pointer and put down in the text: of this field or of another one (the
+ *  marker is put in first and taken out after, so that it is never gone: no question about deleting it). A click is a click. */
+function dragMarker(e, chip, ta) {
+  const x0 = e.clientX, y0 = e.clientY, W = win();
+  let moved = false, target = null;
+  const ghost = h('div', { class: 'pghost' }, chip.textContent), caret = h('div', { class: 'pcaret' });
+  const aim = (ev, rr) => {
+    // the text under the pointer: the shown text of a field, or the backdrop of the one that is edited (same layout)
+    const hit = shadow.elementsFromPoint(ev.clientX, ev.clientY).find(x => x.classList && (x.classList.contains('pview') || (x.classList.contains('pedit') && x.tagName === 'TEXTAREA')));
+    const tta = hit && (hit.tagName === 'TEXTAREA' ? hit : hit.parentElement.querySelector('textarea.pedit'));
+    const lay = tta && (tta.parentElement.querySelector('.pview').offsetParent ? tta.parentElement.querySelector('.pview') : tta.parentElement.querySelector('.phl'));
+    const at = lay ? sourceAt(lay, ev.clientX, ev.clientY) : null;
+    target = at ? { ta: tta, off: at.off } : null;
+    caret.style.display = at ? '' : 'none';
+    if (at) { caret.style.left = at.x - rr.left + 'px'; caret.style.top = at.y - rr.top + 'px'; caret.style.height = at.h + 'px'; }
+  };
+  const mv = ev => {
+    if (!moved) { if (Math.hypot(ev.clientX - x0, ev.clientY - y0) <= 4) return; moved = true; rootEl.append(caret, ghost); }
+    // in the coordinates of the view (a fixed position would be off wherever Obsidian shifts or scales what the view lies in)
+    const rr = rootEl.getBoundingClientRect();
+    ghost.style.left = ev.clientX - rr.left + 6 + 'px'; ghost.style.top = ev.clientY - rr.top + 6 + 'px';
+    aim(ev, rr);
+  };
+  const up = ev => {
+    W.removeEventListener('pointermove', mv); W.removeEventListener('pointerup', up); W.removeEventListener('pointercancel', up);
+    ghost.remove(); caret.remove();
+    const at = +chip.dataset.at, len = +chip.dataset.len;
+    if (!moved) { ta.focus(); ta.setSelectionRange(at + len, at + len); return; }   // a click: the caret goes behind the marker
+    if (ev.type !== 'pointerup' || !target) return;
+    const mk = ta.value.slice(at, at + len), edit = (f, v) => { f._noAsk = true; f.value = v; f.dispatchEvent(new W.Event('input')); f._noAsk = false; };
+    // the marker out of a text (with the one blank it leaves doubled)
+    const without = (v, a) => { let s = a, e2 = a + len; if (v[s - 1] === ' ' && (e2 >= v.length || /\s/.test(v[e2]))) s--; else if (v[e2] === ' ' && (s === 0 || /\s/.test(v[s - 1]))) e2++; return v.slice(0, s) + v.slice(e2); };
+    if (target.ta === ta) {
+      if (target.off >= at && target.off <= at + len) return;
+      const v = without(ta.value, at), shift = ta.value.length - v.length, to = target.off > at ? target.off - shift : target.off;
+      edit(ta, v.slice(0, to) + mk + v.slice(to));
+    } else {
+      edit(target.ta, target.ta.value.slice(0, target.off) + mk + target.ta.value.slice(target.off));
+      edit(ta, without(ta.value, at));
+    }
+  };
+  W.addEventListener('pointermove', mv); W.addEventListener('pointerup', up); W.addEventListener('pointercancel', up);
+}
+/** The marker of a claim with a citation: blue, with the keys it cites. */
+function citeChip(p) {
+  const text = p.claim !== undefined ? p.claim : p.text, keys = C.citeKeys(text), label = keys.map(k => '@' + k).join(', ');
+  return h('span', { class: 'pchip cite', title: 'Cited here: ' + text + ' (' + p.cid + ')' }, label.length > 40 ? label.slice(0, 40) + '…' : label);
+}
+
+/** A dialog with buttons: resolves to the `value` of the one pressed ('cancel' for Escape). The last button has the focus. */
+function askChoice(message, options) {
+  return new Promise(resolve => {
+    const done = v => { el.remove(); rootEl.removeEventListener('keydown', onKey, true); resolve(v); };
+    const onKey = e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done('cancel'); } };
+    const btns = options.map(o => { const b = h('button', { class: o.danger ? 'danger' : '' }, o.label); b.addEventListener('click', () => done(o.value)); return b; });
+    const el = h('div', { class: 'dlg-back' }, h('div', { class: 'dlg' }, h('div', { class: 'dlg-msg' }, message), h('div', { class: 'dlg-btns' }, ...btns)));
+    rootEl.append(el);
+    rootEl.addEventListener('keydown', onKey, true);
+    btns[btns.length - 1].focus();
+  });
+}
+
+/** The last marker of these claims was taken out of the text: the claim, or only its citation, or neither. */
+async function askLostCites(cids) {
+  for (const cid of cids) {
+    const note = S.doc.unplaced.find(n => n.cid === cid);
+    const p = note || S.doc.sections.flatMap(s => s.paragraphs).find(q => q.cid === cid);
+    if (!p) continue;
+    const full = note ? note.text : p.claim, heading = !note && C.kind(p) === 'group', pure = !note && C.isPureCite(p);
+    const claim = [...full].length > 70 ? [...full].slice(0, 70).join('') + '…' : full;
+    const options = [];
+    if (note) {
+      options.push({ label: 'Delete the note', value: 'note', danger: true }, { label: 'Only take it out of the paper (the note stays on the Map)', value: 'unlink' });
+    } else {
+      if (!heading) options.push({ label: pure ? 'Delete the claim' : 'Delete the whole claim', value: 'claim', danger: true });
+      if (!pure) options.push({ label: 'Only remove the citation from the claim', value: 'cite' });
+    }
+    options.push({ label: 'Cancel', value: 'cancel' });
+    const v = await askChoice(`That was the last place that cites “${claim}”. What should happen to it?`, options);
+    if (destroyed) return;
+    if (v === 'note') act(() => { S.doc.unplaced = S.doc.unplaced.filter(n => n.cid !== cid); S.selection.delete(p.id); dropRefs([cid]); });
+    else if (v === 'unlink') act(() => { const n = S.doc.unplaced.find(q => q.cid === cid); if (n) n.to = ''; });
+    else if (v === 'claim') act(() => {
+      for (const s of S.doc.sections) { const k = s.paragraphs.findIndex(q => q.cid === cid); if (k >= 0) { s.paragraphs.splice(k, 1); C.normalizeGroups(s); } }
+      dropRefs([cid]);
+      S.selection.delete(p.id);
+    });
+    else if (v === 'cite') act(() => { const q = paragraph(p.id); if (q) q.claim = C.stripCites(q.claim); });
+    else break;
+  }
+}
+
 /** The marker of block `cid` out of the text it is in, and with it the link to the claim. */
 function unplaceBlock(cid) {
   act(() => { C.removeMarkers(S.doc, [cid]); C.placeBlocks(S.doc, true); });
@@ -3451,6 +3642,7 @@ return {
   /** Whether a keyboard shortcut for the map applies right now (a text field keeps its keys). */
   mapKeysApply: () => S.level === 'map' && !S.conflict && !isTextTarget(shadow.activeElement),
   // for tests
+  testEdit: f => act(() => f(S.doc)),
   S, shadow, host,
 };
 }
