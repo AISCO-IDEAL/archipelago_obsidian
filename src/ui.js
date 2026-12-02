@@ -700,11 +700,11 @@ function addIdea(w) {
 const addEquation = w => addBlock('New equation', '$$ y = f(x) $$', w);
 
 /** A new block goes into the last section until the first link with a claim moves it. */
-function addBlock(claim, text, w) {
+function addBlock(claim, text, w, src = '') {
   const secs = S.doc.sections;
   if (!secs.length) { setStatus('Add a section first'); return; }
   act(() => {
-    insert(C.newParagraph({ claim, pos: { x: w.x, y: w.y }, text, autoPlace: true }), secs[secs.length - 1].id, { kind: 'end' });
+    insert(C.newParagraph({ claim, pos: { x: w.x, y: w.y }, text, src, autoPlace: true }), secs[secs.length - 1].id, { kind: 'end' });
     C.assignIDs(S.doc);
   });
 }
@@ -712,16 +712,54 @@ function addBlock(claim, text, w) {
 const imageURL = rel => host.imageURL(rel);
 
 /** A figure that the shell has put into the vault: `rel` is its path relative to the document. */
-function addFigureRef(r, w) { addBlock(`What ${r.name} shows`, `![${r.name}](${r.rel})`, w); }
+function addFigureRef(r, w, src = '') { addBlock(`What ${r.name} shows`, `![${r.name}](${r.rel})`, w, src); }
 
-function setTable(id, rows) {
-  const p = paragraph(id);
-  if (!p || !rows.length) return;
+function tableText(rows) {
   const line = r => '| ' + r.map(c => (c === '' ? ' ' : C.oneLine(c).replaceAll('|', '/'))).join(' | ') + ' |';
   const ls = rows.map(line);
   ls.splice(1, 0, '|' + '---|'.repeat(rows[0].length));
-  p.text = ls.join('\n');
+  return ls.join('\n');
 }
+function setTable(id, rows) {
+  const p = paragraph(id);
+  if (!p || !rows.length) return;
+  p.text = tableText(rows);
+}
+
+/** The rows of a table on the clipboard: a Markdown table, or cells separated by tabs (a spreadsheet); null if it is neither. */
+function tableFromText(t) {
+  t = String(t || '').replace(/\r/g, '').trim();
+  if (!t) return null;
+  let rows;
+  if (C.kind({ text: t }) === 'table') rows = C.tableRows({ text: t });
+  else if (t.includes('\t')) rows = t.split('\n').map(l => l.split('\t').map(c => c.trim().replace(/^"(.*)"$/s, '$1')));
+  if (!rows || !rows.length) return null;
+  const cols = Math.max(...rows.map(x => x.length));
+  return cols ? rows.map(x => x.concat(Array(cols - x.length).fill(''))) : null;
+}
+
+/** The source (free text, not in the paper) of a block: a small window to read, copy and edit it. */
+function openSource(id) {
+  const p0 = paragraph(id);
+  if (!p0) return;
+  closeMenu();
+  const ta = h('textarea', { class: 'srcta', rows: 4, placeholder: 'Where does this come from? (not in the paper)', value: p0.src || '' });
+  const back = h('div', { class: 'srcback' });
+  const close = () => { if (!back.isConnected) return; back.remove(); change(() => { const p = paragraph(id); if (p) p.src = C.trimmed(p.src || ''); }); requestRender(); };
+  ta.addEventListener('input', () => change(() => { const p = paragraph(id); if (p) p.src = ta.value; }));
+  ta.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } });
+  back.addEventListener('pointerdown', e => { if (e.target === back) close(); });
+  back.append(h('div', { class: 'srcbox' },
+    h('div', { class: 'header' }, 'Source (not in the paper)'), ta,
+    h('div', { class: 'srcbtns' },
+      h('button', { onclick: () => { ta.select(); win().navigator.clipboard.writeText(ta.value); setStatus('Source copied'); } }, 'Copy'),
+      h('button', { onclick: close }, 'Done'))));
+  rootEl.append(back);
+  ta.focus();
+}
+
+/** A small mark on a block that has a source; a click opens it. */
+const srcDot = p => (p.src ? h('button', { class: 'srcdot', title: [...p.src].slice(0, 200).join(''), onclick: ev => { ev.stopPropagation(); openSource(p.id); } }, 'ⓘ') : null);
 
 /** Apply a structural table edit (add/delete row or column) as one undo step. */
 function editTable(id, f) {
@@ -1566,7 +1604,7 @@ function buildMap(main) {
     e.preventDefault();
     const w = toWorld(local(e));
     const files = [...e.dataTransfer.files].filter(f => ['png', 'jpg', 'jpeg', 'gif', 'tiff', 'tif', 'svg', 'webp', 'bmp'].includes(ext(f.name)));
-    if (files.length) host.importImages(files).then(rs => rs.forEach((r, k) => addFigureRef(r, { x: w.x + k * 30, y: w.y + k * 30 })))
+    if (files.length) host.importImages(files).then(rs => rs.forEach((r, k) => addFigureRef(r, { x: w.x + k * 30, y: w.y + k * 30 }, (files[k] && files[k].name) || '')))
       .catch(() => setStatus('Could not add the image'));
   });
 
@@ -1758,6 +1796,7 @@ function cardEl(id, text, hueStr, para) {
   if (!isPara) el.append(h('div', { class: 'idea-label' }, 'NOTE'));
   if (isBlock) el.append(blockThumb(para));
   if (isBlock) el.append(switchEl(id));
+  if (isBlock && para.src) el.append(srcDot(para));
   if (isPara && mapPlan) {
     if (mapPlan.hidden.has(id)) el.classList.add('off');
     for (const list of mapPlan.pulled.values()) if (list.includes(para)) { el.classList.add('pulled'); el.title = 'Its block is off. It is in the paper below the claim that needs it.'; }
@@ -1905,6 +1944,7 @@ function cardMenu(id) {
     items.push({ label: 'Expand into Subsection', disabled: !!deepest, action: () => expandClaim(id) });
   }
   if ((para && !C.isBlock(para) && !C.isMarker(para)) || note) items.push({ label: 'Text Style', submenu: styleItems((k, a) => styleClaim(id, k, a)) });
+  if (para && C.isBlock(para)) items.push({ label: para.src ? 'Source…' : 'Add source…', action: () => openSource(id) });
   items.push({ label: 'Edit Claim', action: () => setEditing(id) }, { label: 'Delete', danger: true, action: () => deleteOne(id) });
   return items;
 }
@@ -2630,6 +2670,12 @@ function markedNodes(text, sid) {
     el.classList.add('pblk');
     const rm = h('button', { class: 'pblk-x', title: 'Take this out of the text (the block stays on the Map)', onclick: ev => { ev.stopPropagation(); unplaceBlock(x.cid); } }, '×');
     el.append(rm);
+    if (b.src) el.append(srcDot(b));
+    el.addEventListener('contextmenu', ev => {
+      if (isTextTarget(ev.target)) return;
+      ev.preventDefault(); ev.stopPropagation();
+      showMenu(ev.clientX, ev.clientY, [{ label: b.src ? 'Source…' : 'Add source…', action: () => openSource(b.id) }]);
+    });
     return [grab(blockChip(b)), el];
   });
 }
@@ -2798,28 +2844,45 @@ function clipboardImages(e) {
     const extn = IMAGE_TYPES[f.type];
     if (!extn) continue;
     const named = f.name && f.name !== 'image.png' && /\.[A-Za-z0-9]+$/.test(f.name);
-    out.push(named ? f : new (win().File)([f], `Pasted image ${stamp}${out.length ? '-' + out.length : ''}.${extn}`, { type: f.type }));
+    const g = named ? f : new (win().File)([f], `Pasted image ${stamp}${out.length ? '-' + out.length : ''}.${extn}`, { type: f.type });
+    g.srcHint = named ? f.name : '';
+    out.push(g);
   }
   return out;
 }
 
 /** Pasted images become figures: on the Map where the pointer last was (else the middle of the view), in Prose below the paragraph
  *  that has the focus (else at the end of the section that was touched last). */
-async function pasteImages(files) {
+/** Where an image copied from a browser came from: a web address on the clipboard. */
+function urlHint(e) {
+  const d = e.clipboardData;
+  if (!d) return '';
+  const u = (d.getData('text/uri-list').split('\n').find(l => /^https?:\/\//.test(l)) || '').trim();
+  if (u) return u;
+  const t = d.getData('text/plain').trim();
+  if (/^https?:\/\/\S+$/.test(t)) return t;
+  const m = /<img[^>]+src="(https?:[^"]+)"/i.exec(d.getData('text/html'));
+  return m ? m[1] : '';
+}
+
+async function pasteImages(files, hint = '') {
   let rs;
   try { rs = await host.importImages(files); } catch { setStatus('Could not add the image'); return; }
   if (!rs.length || destroyed) return;
   if (S.level === 'map') {
     const c = S.pointerWorld || toWorld({ x: S.viewport.w / 2, y: S.viewport.h / 2 });
-    rs.forEach((r, k) => addFigureRef(r, { x: c.x + k * 30, y: c.y + k * 30 }));
+    rs.forEach((r, k) => addFigureRef(r, { x: c.x + k * 30, y: c.y + k * 30 }, files[k]?.srcHint || hint));
     return;
   }
   const md = rs.map(r => `![${r.name}](${r.rel})`);
+  // the source is put on the figure once it is a block (a moment after the text has been read)
+  const setSrc = () => change(() => { rs.forEach((r, k) => { const q = S.doc.sections.flatMap(x => x.paragraphs).find(x => C.kind(x) === 'figure' && C.figure(x).path === r.rel && !x.src); if (q) q.src = files[k]?.srcHint || hint; }); });
   // into the text field that has the caret: there the image becomes a block with a claim, and its marker stands at the caret
   const ta = shadow.activeElement;
   if (ta && ta.classList && ta.classList.contains('pedit')) {
     replaceRange(ta, ta.selectionStart, ta.selectionEnd, md.join(' '));
     if (ta.isConnected && ta.value.includes('![')) ta.dispatchEvent(new (win().Event)('input'));
+    setSrc(); setTimeout(() => { if (!destroyed) { setSrc(); requestRender(); } }, 0);
     return;
   }
   const row = ta && ta.closest ? ta.closest('.prow') : null;
@@ -2831,6 +2894,7 @@ async function pasteImages(files) {
     C.setText(s, '', r.text);
     autoLayout();
     S.lastSection = s.id;
+    setSrc();
   });
 }
 
@@ -3684,10 +3748,27 @@ rootEl.addEventListener('wheel', e => {
 rootEl.addEventListener('paste', e => {
   if (S.conflict || (S.level !== 'map' && S.level !== 'prose')) return;
   const files = clipboardImages(e);
-  if (!files.length) return;
+  if (!files.length) {
+    // a table (Markdown, or cells from a spreadsheet) on the Map becomes a table block
+    if (S.level !== 'map' || isTextTarget(e.target)) return;
+    const rows = tableFromText(e.clipboardData.getData('text/plain'));
+    if (!rows) return;
+    e.preventDefault(); e.stopPropagation();
+    addBlock('Table', tableText(rows), S.pointerWorld || toWorld({ x: S.viewport.w / 2, y: S.viewport.h / 2 }));
+    return;
+  }
   if (isTextTarget(e.target) && e.clipboardData.getData('text/plain')) return;
   e.preventDefault(); e.stopPropagation();
-  pasteImages(files);
+  pasteImages(files, urlHint(e));
+});
+// Ctrl+C with one table card selected on the Map copies it as a Markdown table (Ctrl+V pastes it again, here or in a note).
+rootEl.addEventListener('copy', e => {
+  if (S.level !== 'map' || isTextTarget(e.target) || isTextTarget(shadow.activeElement)) return;
+  const ps = [...S.selection].map(paragraph).filter(q => q && C.kind(q) === 'table');
+  if (ps.length !== 1 || S.selection.size !== 1) return;
+  e.preventDefault(); e.stopPropagation();
+  e.clipboardData.setData('text/plain', ps[0].text);
+  setStatus('Table copied');
 });
 // A click on the map gives this view the keyboard focus (the map itself has no focusable element).
 rootEl.addEventListener('pointerdown', e => {

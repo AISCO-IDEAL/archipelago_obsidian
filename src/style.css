@@ -203,8 +203,8 @@ button { cursor: default; box-shadow: none; }
 .pwrap { position: relative; }
 .pview { font: 13px/1.35 var(--serif); padding: 2px 5px; white-space: pre-wrap; overflow-wrap: anywhere; min-height: 1.35em; }
 .pview .ph { color: var(--tertiary); }
-.pwrap:focus-within .pview { display: none; }
-.pwrap:not(:focus-within) .pedit { position: absolute; inset: 0; height: 100%; opacity: 0; overflow: hidden; cursor: text; }
+.pwrap:has(.pedit:focus) .pview { display: none; }
+.pwrap:not(:has(.pedit:focus)) .pedit { position: absolute; inset: 0; height: 100%; opacity: 0; overflow: hidden; cursor: text; }
 .r-b { font-weight: 700; }
 .r-i { font-style: italic; }
 .r-s { text-decoration: line-through; }
@@ -379,7 +379,7 @@ button { cursor: default; box-shadow: none; }
 .pwrap .pedit { position: relative; z-index: 1; background: transparent; overflow-wrap: anywhere; }
 .phl { display: none; position: absolute; inset: 0; z-index: 0; padding: 2px 5px; font: 13px/1.35 var(--serif); white-space: pre-wrap; overflow-wrap: anywhere;
   tab-size: 4; color: transparent; pointer-events: none; overflow: hidden; }
-.pwrap:focus-within .phl { display: block; }
+.pwrap:has(.pedit:focus) .phl { display: block; }
 .phl .mk { border-radius: 4px; background: rgba(var(--hue), 0.2); box-shadow: 0 0 0 1px rgba(var(--hue), 0.35); }
 .phl .mk.cite { background: color-mix(in srgb, var(--text) 13%, transparent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 38%, transparent); }
 .pview .pchip { cursor: grab; }
@@ -387,10 +387,18 @@ button { cursor: default; box-shadow: none; }
 .pcaret { position: absolute; z-index: 60; width: 2px; margin-left: -1px; background: var(--accent); pointer-events: none; }
 /* while a text is edited, the blocks in it stay in view below it */
 .pdock { display: none; margin-top: 6px; }
-.pwrap:focus-within .pdock { display: block; }
+.pwrap:has(.pedit:focus) .pdock { display: block; }
 .pdock:empty { display: none !important; }
 .pdock > .pblock { margin: 4px 0; opacity: 0.9; }
 .phl .mk { cursor: grab; }
 .phl .mk.hot { background: rgba(var(--hue), 0.4); box-shadow: 0 0 0 2px var(--accent); }
 .phl .mk.cite.hot { background: color-mix(in srgb, var(--text) 28%, transparent); }
 .pdock > .hot { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+
+.card .srcdot, .pview .pblk .srcdot { position: absolute; left: 4px; top: 2px; z-index: 3; padding: 0; border: 0; background: none; font-size: 12px; line-height: 1; color: var(--tertiary); opacity: 0.45; cursor: pointer; }
+.card .srcdot:hover, .pview .pblk .srcdot:hover { opacity: 1; color: var(--accent); }
+.srcback { position: absolute; inset: 0; z-index: 1100; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.15); }
+.srcbox { width: min(460px, 90%); padding: 10px; border-radius: 10px; background: var(--paper); border: 1px solid var(--hairline); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25); }
+.srcbox .header { font-size: 11px; font-weight: 600; color: var(--tertiary); margin-bottom: 6px; }
+.srcbox .srcta { width: 100%; box-sizing: border-box; resize: vertical; user-select: text; }
+.srcbox .srcbtns { display: flex; justify-content: flex-end; gap: 6px; margin-top: 8px; }

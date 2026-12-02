@@ -18,8 +18,8 @@
 
   function newParagraph(o) {
     return Object.assign({
-      id: uid(), claim: '', cid: '', needs: [], pos: null, w: null, text: '',
-      orig: { claim: '', cid: '', needs: [], pos: null, w: null }, origClaimLine: null,
+      id: uid(), claim: '', cid: '', needs: [], pos: null, w: null, src: '', text: '',
+      orig: { claim: '', cid: '', needs: [], pos: null, w: null, src: '' }, origClaimLine: null,
       trailing: [''], autoPlace: false,
     }, o || {});
   }
@@ -38,7 +38,7 @@
     };
   }
 
-  const metaOf = p => ({ claim: p.claim, cid: p.cid, needs: p.needs, pos: p.pos, w: p.w });
+  const metaOf = p => ({ claim: p.claim, cid: p.cid, needs: p.needs, pos: p.pos, w: p.w, src: p.src });
 
   const isHeading = l => l.startsWith('# ') || trimmed(l) === '#';
   // `##` to `#####` are subsections (LaTeX has \subsection down to \subparagraph); `# ` is a section.
@@ -818,12 +818,13 @@
     return x === null || y === null ? null : { x, y };
   }
 
-  const metaKeys = ['id', 'needs', 'pos', 'w'];
+  const metaKeys = ['id', 'needs', 'pos', 'w', 'src'];
+  const unesc = t => { try { return decodeURIComponent(t); } catch { return t; } };
 
   function meta(claim, kv) {
     return {
       claim, cid: kv.id ?? '', needs: (kv.needs ?? '').split(',').filter(Boolean),
-      pos: point(kv.pos), w: num(kv.w),
+      pos: point(kv.pos), w: num(kv.w), src: kv.src ? unesc(kv.src) : '',
     };
   }
 
@@ -832,8 +833,9 @@
     const s = ' ' + s0;   // the leading space lets an empty claim (`| id=c3`) find its bar too
     const bar = s.lastIndexOf(' | ');
     const kv = bar >= 0 ? tokens(s.slice(bar + 3)) : null;
-    if (!kv || !Object.keys(kv).every(k => metaKeys.includes(k))) {
-      return { claim: trimmed(s), cid: '', needs: [], pos: null, w: null };
+    // a key this version does not know (a newer one wrote it) is not part of the claim's text: the line is kept as it is unless the claim changes
+    if (!kv || !Object.keys(kv).every(k => metaKeys.includes(k) || /^[a-z]{2,8}$/.test(k))) {
+      return { claim: trimmed(s), cid: '', needs: [], pos: null, w: null, src: '' };
     }
     return meta(trimmed(s.slice(0, bar)), kv);
   }
@@ -844,6 +846,7 @@
     if (m.needs.length) md.push('needs=' + m.needs.join(','));
     if (m.pos) md.push(`pos=${rnd(m.pos.x)},${rnd(m.pos.y)}`);
     if (m.w != null) md.push('w=' + rnd(m.w));
+    if (m.src) md.push('src=' + encodeURIComponent(m.src));
     const parts = (m.claim ? [oneLine(m.claim)] : []).concat(md.length ? ['|', ...md] : []);
     return `<!-- ${key}:` + parts.map(x => ' ' + x).join('') + ' -->';
   }
@@ -1433,7 +1436,7 @@
     const used = new Set([...d.sections.map(s => s.sid), ...d.sections.flatMap(s => s.paragraphs.map(p => p.cid)), ...d.unplaced.map(u => u.cid)]);
     const seen = new Map(), done = [];
     const fresh = prefix => randomId(prefix, used);
-    const same = (p, q) => p.claim === q.claim && p.text === q.text && eq(p.needs, q.needs) && eq(p.pos, q.pos) && p.w === q.w;
+    const same = (p, q) => p.claim === q.claim && p.text === q.text && eq(p.needs, q.needs) && eq(p.pos, q.pos) && p.w === q.w && p.src === q.src;
     for (const s of d.sections) {
       if (s.sid) { if (seen.has(s.sid)) { done.push(`${s.sid} -> ${s.sid = fresh('s')}`); } seen.set(s.sid, s); }
       for (let k = 0; k < s.paragraphs.length; k++) {
