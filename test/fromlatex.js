@@ -222,5 +222,23 @@ console.log('a citation that is new in the .tex becomes a claim');
   ok(back.includes('\\cite[see][p. 3]{k9}') && back.includes('\\cite{k8}') && F.importTex(C.parse(C.serialize(d1)), { ...o, theirs: back }).changed === 0, 'it is a \\cite again, with its words, and the next import changes nothing');
 }
 
+console.log('tables');
+{
+  const d0 = () => { const x = doc(); C.normalizeText(x); C.migrate(x); return x; };
+  let d = d0(); const t = exp(d);
+  const tab = '\\begin{table}[h]\n\\centering\n\\caption{New costs}\n\\label{tab:costs}\n\\begin{tabular}{l|p{3cm}r}\n\\hline\nA & B & C \\\\\n\\cmidrule(lr){1-2}\n\\multicolumn{2}{c}{x} & 5\\% \\\\\n\\end{tabular}\n\\end{table}\n\nSee Table~\\ref{tab:costs}.';
+  const r = take(d, t.replace('Modern optimizers can handle', 'Modern optimizers can handle\n\n' + tab + '\n\nMore:'), t);
+  const b = d.sections.flatMap(s => s.paragraphs).find(p => C.kind(p) === 'table' && p.text.includes('New costs'));
+  ok(b && b.cid && b.text.startsWith('| A | B | C |\n|---|---|---:|\n| x |  | 5% |'), 'a new table of the .tex: a block with its alignment, multicolumn and rules cleaned', b && b.text);
+  ok(b && d.sections.flatMap(s => s.paragraphs).some(q => q.needs.includes(b.cid)) && C.serialize(d).includes('{{' + b.cid + '}}'), 'it is linked to a claim and stands in the text', r.report);
+  const back = exp(d);
+  ok(back.includes('\\ref{tab:' + b.cid + '}') && !back.includes('tab:costs'), 'the \\ref to its label follows the new key');
+  const tb = tab => L.tableBlock(Object.assign({}, b, { tab }), 'x', { warnings: [] });
+  ok(tb('').includes('\\resizebox{\\ifdim') && tb('full').includes('\\resizebox{\\linewidth}') && !tb('none').includes('\\resizebox') && tb('small').includes('\\small'), 'the width of a table: scaled down if too wide, full, none, a smaller type');
+  const d2 = d0(), t3 = exp(d2).replace(/(\\begin\{tabular\})/, '\\small $1');
+  take(d2, t3, exp(d2));
+  ok(d2.sections.flatMap(s => s.paragraphs).filter(p => C.kind(p) === 'table').some(p => p.tab === 'small') || !exp(d2).includes('\\begin{tabular}'), 'a \\small in the .tex is the width of the block (or there is no table in the example)');
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

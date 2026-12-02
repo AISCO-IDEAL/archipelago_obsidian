@@ -213,9 +213,23 @@
     return out;
   }
 
+  /** A `table` environment as a Markdown table with its caption line: { md, label } or null (no tabular, or a cell that is not plain). */
+  function tableEnvMd(env, old) {
+    const cells = tabularCells(env);
+    if (!cells || !cells.length) return null;
+    const n = Math.max(...cells.map(r => r.length)), cap = argOf(env, 'caption'), lab = /\\label\{([^}]*)\}/.exec(env);
+    let rows;
+    try { rows = cells.map(r => r.map(c => inlineChecked(c, old || ''))); } catch { return null; }
+    const md = r => '| ' + Array.from({ length: n }, (_, k) => (r[k] || '').replace(/\|/g, '/').replace(/\n/g, ' ')).join(' | ') + ' |';
+    const rule = '|' + Array.from({ length: n }, (_, k) => ({ c: ':---:', r: '---:', l: '---' }[cells.aligns[k] || 'l'])).join('|') + '|';
+    const lines = [md(rows[0]), rule, ...rows.slice(1).map(md)];
+    if (cap !== null) lines.push('Table: ' + inlineChecked(cap, ''));
+    return { md: lines.join('\n'), label: lab ? lab[1] : '' };
+  }
+
   /** The Markdown paragraphs of the LaTeX of one prose piece. Each one is checked by exporting it again; one that does not come
    *  back the same is kept as a raw LaTeX block. */
-  function blocksMd(body, old) {
+  function blocksMd(body, old, tables) {
     const lines = body.split('\n'), paras = [];
     let md = [], tex = [], run = [];
     const flushRun = () => { if (run.length) { md.push(inlineMd(run.join('\n').trim(), old)); run = []; } };
@@ -233,6 +247,11 @@
       if (env) {
         const e = envEnd(lines, k, env[1].replace('*', '\\*'));
         const chunk = lines.slice(k, e < 0 ? lines.length : e + 1);
+        if (tables && /^table\*?$/.test(env[1]) && e >= 0) {
+          // a table of its own in the .tex becomes a Markdown table (and a block of the document: see importTex)
+          const tab = tableEnvMd(chunk.join('\n'), old);
+          if (tab) { endPara(); paras.push('APGTBL' + tables.length + 'Q'); tables.push(tab); k = e + 1; continue; }
+        }
         flushRun();
         tex.push(...chunk);
         if (env[1] === 'itemize' || env[1] === 'enumerate') md.push(...listMd(chunk, old));
@@ -274,6 +293,45 @@
     if (i < 0) return null;
     const g = group(t, i + cmd.length + 1);
     return g ? g[0] : null;
+  }
+
+
+  /** The cells of the first tabular of a text (`tabular`, `tabular*`, `tabularx`, with a column spec that has braces, `\hline`,
+   *  `\cmidrule`, `\multicolumn`, comments, `\\[2pt]`): rows of cell texts, or null when there is no tabular. */
+  function tabularCells(body) {
+    const m = /\\begin\{(tabular\*?|tabularx)\}/.exec(body);
+    if (!m) return null;
+    let i = m.index + m[0].length;
+    const skipWs = () => { while (i < body.length && /\s/.test(body[i])) i++; };
+    const group = (o, c) => { skipWs(); if (body[i] !== o) return false; let d = 0; for (; i < body.length; i++) { if (body[i] === '\\') { i++; continue; } if (body[i] === o) d++; else if (body[i] === c && --d === 0) { i++; return true; } } return true; };
+    group('[', ']');
+    let spec = '';
+    for (let k = m[1] === 'tabular' ? 1 : 2; k > 0; k--) { const a = i; group('{', '}'); spec = body.slice(a, i); }
+    const end = body.indexOf('\\end{' + m[1] + '}', i);
+    let t = body.slice(i, end < 0 ? body.length : end).replace(/(^|[^\\])%[^\n]*/g, '$1');
+    t = t.replace(/\\(?:hline|toprule|midrule|bottomrule)\b/g, '').replace(/\\(?:cline|cmidrule)\s*(?:\([^)]*\))?\s*\{[^}]*\}/g, '').replace(/\\addlinespace(?:\[[^\]]*\])?/g, '');
+    const rows = [[]]; let cur = '', depth = 0;
+    const push = () => { rows[rows.length - 1].push(cur.trim()); cur = ''; };
+    for (let k = 0; k < t.length; k++) {
+      const ch = t[k];
+      if (ch === '\\' && t[k + 1] === '\\' && depth === 0) {
+        push(); k++;
+        const sp = /^\*?\s*\[[^\]]*\]/.exec(t.slice(k + 1)); if (sp) k += sp[0].length;
+        rows.push([]); continue;
+      }
+      if (ch === '\\') { cur += ch + (t[k + 1] || ''); k++; continue; }
+      if (ch === '{') depth++; else if (ch === '}') depth--;
+      if (ch === '&' && depth === 0) { push(); continue; }
+      cur += ch;
+    }
+    push();
+    const out = rows.map(r => r.flatMap(c => {
+      const mc = /^\\multicolumn\s*\{(\d+)\}\s*\{[^}]*\}\s*\{([^]*)\}$/.exec(c);
+      return mc ? [mc[2].trim(), ...Array(Math.max(0, +mc[1] - 1)).fill('')] : [c];
+    })).filter(r => r.some(c => c !== ''));
+    // the alignment of the columns (what is left of the spec without its braces, bars and @{…})
+    out.aligns = [...spec.replace(/^\s*\{|\}\s*$/g, '').replace(/[@!<>]\{[^}]*\}/g, '').replace(/\{[^}]*\}/g, '').replace(/[^lcrpmbXS]/g, '')].map(ch => (ch === 'c' ? 'c' : ch === 'r' || ch === 'S' ? 'r' : 'l'));
+    return out;
   }
 
   /** The figures, tables and equations of a text that carry a label of a block: [{ at, end, env, label, cid }]. */
@@ -367,6 +425,7 @@
     if (T.before) note('skipped', '', 'Text before the first "%% apg" line is not taken over: ' + T.before.slice(0, 60));
 
     const drop = new Set();   // text paragraphs that were removed in the .tex
+    const newTables = [];   // the tables that are new in the .tex: { md, label }
     const apply = (key, it, body) => {
       const p = it.p;
       if (it.type === 'section' || it.type === 'group') {
@@ -395,7 +454,7 @@
           }
           src = out + body.slice(at);
         }
-        const paras = blocksMd(src, p.text).map(md => md.replace(/APGMARK(\d+)Q/g, (all, i) => C.markerOf(marks[+i].cid)));
+        const paras = blocksMd(src, p.text, v2 ? newTables : null).map(md => md.replace(/APGMARK(\d+)Q/g, (all, i) => C.markerOf(marks[+i].cid)));
         p.text = paras.length ? paras[0] : '';
         for (const md of paras.slice(1).reverse()) inserts.push({ s: it.s, after: p, p: C.newParagraph({ text: md }) });
         if (!paras.length) {
@@ -420,10 +479,9 @@
         return true;
       }
       if (it.type === 'table') {
-        const tab = body.match(/\\begin\{tabular\}\{[^}]*\}([^]*?)\\end\{tabular\}/);
-        if (!tab) return note('skipped', key, 'The table has no tabular any more');
-        const rows = tab[1].split(/\\\\/).map(r => r.replace(/\\(toprule|midrule|bottomrule)/g, '').trim()).filter(Boolean)
-          .map(r => r.split(/(?<!\\)&/).map(c => inlineChecked(c.trim(), p.text)));
+        const cells = tabularCells(body);
+        if (!cells) return note('skipped', key, 'The table has no tabular any more');
+        const rows = cells.map(r => r.map(c => inlineChecked(c, p.text)));
         const lines = p.text.split('\n'), rule = lines.find(l => /^\s*\|[\s|:-]+\|\s*$/.test(l) && l.includes('-'));
         const capLine = lines.find(l => /^(Table)?:\s/.test(l.trim()));
         const n = Math.max(...rows.map(r => r.length));
@@ -433,6 +491,9 @@
         if (cap !== null && capLine) out.push('Table: ' + inlineChecked(cap, capLine));
         else if (cap !== null) p.claim = inlineChecked(cap, p.claim);   // without a Table: line, the claim is the caption
         p.text = out.join('\n');
+        // the width as it is set in the .tex (a \resizebox of its own, a smaller type) is the block's `tab=`
+        const size = /\\(footnotesize|small)\b/.exec(body);
+        p.tab = size ? size[1] : /\\resizebox\s*\{\\linewidth\}/.test(body) ? 'full' : /\\resizebox/.test(body) ? '' : 'none';
         return true;
       }
       return note('skipped', key, 'Not taken over');
@@ -445,9 +506,9 @@
       if (b !== undefined && o !== undefined && !same(o, b)) return note('conflict', e.cid, 'A block was changed in the document and in the .tex: the document\'s version is kept');
       if (taken.has(e.cid)) { if (!same(taken.get(e.cid), e.env)) note('conflict', e.cid, 'A block that is in the paper more than once was changed in two ways in the .tex: the first is taken over'); return; }
       taken.set(e.cid, e.env);
-      const bl = blocks.get(e.cid), before = bl.p.text;
+      const bl = blocks.get(e.cid), before = bl.p.text + '\n' + bl.p.tab;
       const ok = apply(e.cid, { type: C.kind(bl.p), s: bl.s, p: bl.p }, e.env);
-      if (ok === true && bl.p.text !== before) { changed++; note('applied', e.cid, 'The block was taken over'); }
+      if (ok === true && bl.p.text + '\n' + bl.p.tab !== before) { changed++; note('applied', e.cid, 'The block was taken over'); }
     }
 
     for (const [key, o] of om) {
@@ -485,6 +546,25 @@
       changed++;
     }
     for (const s of d.sections) { if (drop.size) s.paragraphs = s.paragraphs.filter(p => !drop.has(p)); C.normalizeGroups(s); }
+    // a table that is new in the .tex becomes a block (linked to a claim of its text); what refers to its label follows its new key
+    if (v2 && newTables.length) {
+      // the placeholder of each table becomes its Markdown in the text of its heading, which makes a block of it, with a claim (as typed in Prose)
+      const made = [];
+      for (const s of d.sections) for (const gid of C.headingsOf(s)) {
+        const v = C.getText(s, gid);
+        if (!/APGTBL\d+Q/.test(v)) continue;
+        const rr = C.absorbBlocks(d, s, gid, v.replace(/APGTBL(\d+)Q/g, (all, i) => newTables[+i].md), 'table');
+        C.setText(s, gid, rr.text);
+        made.push(...rr.made);
+      }
+      for (const m of made) {
+        const t = newTables.find(x => x.md === m.p.text && x.label);
+        if (!t) continue;
+        const re = new RegExp('(?<![\\w:.-])' + t.label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\w:.-])', 'g');
+        for (const s of d.sections) for (const q of s.paragraphs) { q.text = q.text.replace(re, 'tab:' + m.p.cid); q.claim = q.claim.replace(re, 'tab:' + m.p.cid); }
+      }
+      if (made.length) { changed += made.length; note('applied', '', `${made.length} table${made.length > 1 ? 's' : ''} from the .tex became block${made.length > 1 ? 's' : ''} (linked to the claim of the text)`); }
+    }
     // a citation that is new in the .tex (a \cite without the comment line of a claim) becomes a claim with a marker, like one typed in Prose
     const newCites = v2 ? C.absorbCitesAll(d, opts.citeLink) : 0;
     if (newCites) { changed += newCites; note('applied', '', `${newCites} citation${newCites > 1 ? 's' : ''} from the .tex became claims`); }
@@ -510,5 +590,5 @@
     return back && same(back.head, T.head) && same(back.tail, T.tail) ? text : null;
   }
 
-  return { norm, split, inlineMd, inlineChecked, blocksMd, importTex, templateFrom };
+  return { tabularCells, norm, split, inlineMd, inlineChecked, blocksMd, importTex, templateFrom };
 });

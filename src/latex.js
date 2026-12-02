@@ -435,10 +435,15 @@
     const caption = capLine ? C.trimmed(capLine.replace(/^(Table)?:/, '')) : C.trimmed(p.claim || '');
     const row = r => '    ' + Array.from({ length: n }, (_, k) => inline(r[k] || '', ctx)).join(' & ') + ' \\\\';
     const body = rule ? [row(rows[0]), '    \\midrule', ...rows.slice(1).map(row)] : rows.map(row);
+    // The width: by default a table that is wider than the line is scaled down to it (one that fits stays as it is); `tab=` of the
+    // block says otherwise: none (never scaled), full (always the line's width), small, footnotesize (a smaller type, and scaled down if need be).
+    const fit = p.tab || '', inner = ['\\begin{tabular}{' + spec + '}', '  \\toprule', ...body.map(l => l.slice(2)), '  \\bottomrule', '\\end{tabular}'];
+    const tabular = fit === 'none' ? inner.map(l => '  ' + l)
+      : ['  \\resizebox{' + (fit === 'full' ? '\\linewidth' : '\\ifdim\\width>\\linewidth\\linewidth\\else\\width\\fi') + '}{!}{%', ...inner.map(l => '    ' + l), '  }'];
     return ['\\begin{table}[htbp]', '  \\centering',
+      ...(fit === 'small' || fit === 'footnotesize' ? ['  \\' + fit] : []),
       ...(caption ? ['  \\caption{' + inline(caption, ctx) + '}'] : []),
-      '  \\label{tab:' + key + '}',
-      '  \\begin{tabular}{' + spec + '}', '    \\toprule', ...body, '    \\bottomrule', '  \\end{tabular}', '\\end{table}'].join('\n');
+      '  \\label{tab:' + key + '}', ...tabular, '\\end{table}'].join('\n');
   }
 
   /** `$$ … $$`, as it is, in an equation (with `aligned` around it when it has several lines and no environment). */

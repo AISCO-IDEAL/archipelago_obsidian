@@ -18,8 +18,8 @@
 
   function newParagraph(o) {
     return Object.assign({
-      id: uid(), claim: '', cid: '', needs: [], pos: null, w: null, src: '', text: '',
-      orig: { claim: '', cid: '', needs: [], pos: null, w: null, src: '' }, origClaimLine: null,
+      id: uid(), claim: '', cid: '', needs: [], pos: null, w: null, src: '', tab: '', text: '',
+      orig: { claim: '', cid: '', needs: [], pos: null, w: null, src: '', tab: '' }, origClaimLine: null,
       trailing: [''], autoPlace: false,
     }, o || {});
   }
@@ -38,7 +38,7 @@
     };
   }
 
-  const metaOf = p => ({ claim: p.claim, cid: p.cid, needs: p.needs, pos: p.pos, w: p.w, src: p.src });
+  const metaOf = p => ({ claim: p.claim, cid: p.cid, needs: p.needs, pos: p.pos, w: p.w, src: p.src, tab: p.tab });
 
   const isHeading = l => l.startsWith('# ') || trimmed(l) === '#';
   // `##` to `#####` are subsections (LaTeX has \subsection down to \subparagraph); `# ` is a section.
@@ -421,11 +421,11 @@
   /** Display math (`$$ … $$`), images (`![caption](path)`) and tables (a paragraph of `|` lines with a rule) written into the
    *  text of heading `gid` become blocks of their own: each is replaced by its marker, and gets a new claim of the heading,
    *  linked to it. Returns { text, made: [{ p, at, end }] } (`at`..`end`: where the marker stands in `text`). */
-  function absorbBlocks(d, s, gid, value) {
+  function absorbBlocks(d, s, gid, value, only) {
     const used = IDS(d), made = [];
     const found = [];
-    for (const m of value.matchAll(/\$\$([^]*?)\$\$/g)) if (trimmed(m[1])) found.push({ at: m.index, end: m.index + m[0].length, text: m[1].includes('\n') ? '$$\n' + trimmed(m[1]) + '\n$$' : '$$ ' + trimmed(m[1]) + ' $$' });
-    for (const m of value.matchAll(/!\[([^\]\n]*)\]\(([^)\s]+)\)/g)) found.push({ at: m.index, end: m.index + m[0].length, text: m[0] });
+    if (!only) for (const m of value.matchAll(/\$\$([^]*?)\$\$/g)) if (trimmed(m[1])) found.push({ at: m.index, end: m.index + m[0].length, text: m[1].includes('\n') ? '$$\n' + trimmed(m[1]) + '\n$$' : '$$ ' + trimmed(m[1]) + ' $$' });
+    if (!only) for (const m of value.matchAll(/!\[([^\]\n]*)\]\(([^)\s]+)\)/g)) found.push({ at: m.index, end: m.index + m[0].length, text: m[0] });
     let off = 0;
     for (const c of value.split(/(\n[ \t]*\n)/)) {
       const ls = c.split('\n').filter(l => trimmed(l) !== '');
@@ -818,13 +818,13 @@
     return x === null || y === null ? null : { x, y };
   }
 
-  const metaKeys = ['id', 'needs', 'pos', 'w', 'src'];
+  const metaKeys = ['id', 'needs', 'pos', 'w', 'src', 'tab'];
   const unesc = t => { try { return decodeURIComponent(t); } catch { return t; } };
 
   function meta(claim, kv) {
     return {
       claim, cid: kv.id ?? '', needs: (kv.needs ?? '').split(',').filter(Boolean),
-      pos: point(kv.pos), w: num(kv.w), src: kv.src ? unesc(kv.src) : '',
+      pos: point(kv.pos), w: num(kv.w), src: kv.src ? unesc(kv.src) : '', tab: kv.tab || '',
     };
   }
 
@@ -835,7 +835,7 @@
     const kv = bar >= 0 ? tokens(s.slice(bar + 3)) : null;
     // a key this version does not know (a newer one wrote it) is not part of the claim's text: the line is kept as it is unless the claim changes
     if (!kv || !Object.keys(kv).every(k => metaKeys.includes(k) || /^[a-z]{2,8}$/.test(k))) {
-      return { claim: trimmed(s), cid: '', needs: [], pos: null, w: null, src: '' };
+      return { claim: trimmed(s), cid: '', needs: [], pos: null, w: null, src: '', tab: '' };
     }
     return meta(trimmed(s.slice(0, bar)), kv);
   }
@@ -847,6 +847,7 @@
     if (m.pos) md.push(`pos=${rnd(m.pos.x)},${rnd(m.pos.y)}`);
     if (m.w != null) md.push('w=' + rnd(m.w));
     if (m.src) md.push('src=' + encodeURIComponent(m.src));
+    if (m.tab) md.push('tab=' + m.tab);
     const parts = (m.claim ? [oneLine(m.claim)] : []).concat(md.length ? ['|', ...md] : []);
     return `<!-- ${key}:` + parts.map(x => ' ' + x).join('') + ' -->';
   }
@@ -1436,7 +1437,7 @@
     const used = new Set([...d.sections.map(s => s.sid), ...d.sections.flatMap(s => s.paragraphs.map(p => p.cid)), ...d.unplaced.map(u => u.cid)]);
     const seen = new Map(), done = [];
     const fresh = prefix => randomId(prefix, used);
-    const same = (p, q) => p.claim === q.claim && p.text === q.text && eq(p.needs, q.needs) && eq(p.pos, q.pos) && p.w === q.w && p.src === q.src;
+    const same = (p, q) => p.claim === q.claim && p.text === q.text && eq(p.needs, q.needs) && eq(p.pos, q.pos) && p.w === q.w && p.src === q.src && p.tab === q.tab;
     for (const s of d.sections) {
       if (s.sid) { if (seen.has(s.sid)) { done.push(`${s.sid} -> ${s.sid = fresh('s')}`); } seen.set(s.sid, s); }
       for (let k = 0; k < s.paragraphs.length; k++) {
@@ -1471,7 +1472,7 @@
 
   return {
     uid, trimmed, oneLine, eq, newParagraph, newSection, newIdea, newDoc,
-    absorbCites, absorbCitesAll, linkCiteClaims, citesInText, hasLocator, tosOf, noteTargets, MARK_RE, markerOf, isV2, blocksById, markersIn, splitMarkers, claimsOf, placeBlocks, lostCites, setCiteKeys, citeKeys, stripCites, isPureCite, isCiteClaim, routedCites, removeMarkers, absorbBlocks, migrate, formatLine,
+    absorbCites, absorbCitesAll, linkCiteClaims, citesInText, hasLocator, tosOf, noteTargets, MARK_RE, markerOf, isV2, blocksById, markersIn, splitMarkers, claimsOf, placeBlocks, lostCites, setCiteKeys, citeKeys, stripCites, isPureCite, isCiteClaim, routedCites, removeMarkers, absorbBlocks, headingsOf, migrate, formatLine,
     kind, isBlock, isMarker, isCard, isText, textSlot, textIndexes, getText, setText, normalizeText, chunks, groupName, setGroupName, figure, tableRows, equation,
     groupOf, groupAt, endOfGroup, normalizeGroups, numbering, plan, inactiveIds, endGroup, endMarker, level, withLevel, openAt, pathOf, subtreeEnd, shiftLevels, depthBelow, MAX_LEVEL,
     parse, serialize, repair, check, assignIDs, isDocument, isFormatLine,

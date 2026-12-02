@@ -1944,6 +1944,7 @@ function cardMenu(id) {
     items.push({ label: 'Expand into Subsection', disabled: !!deepest, action: () => expandClaim(id) });
   }
   if ((para && !C.isBlock(para) && !C.isMarker(para)) || note) items.push({ label: 'Text Style', submenu: styleItems((k, a) => styleClaim(id, k, a)) });
+  if (para && C.kind(para) === 'table') items.push({ label: 'Width in LaTeX', submenu: tableFitItems(id) });
   if (para && C.isBlock(para)) items.push({ label: para.src ? 'Source…' : 'Add source…', action: () => openSource(id) });
   items.push({ label: 'Edit Claim', action: () => setEditing(id) }, { label: 'Delete', danger: true, action: () => deleteOne(id) });
   return items;
@@ -2002,6 +2003,13 @@ function equationField(p) {
 
 /** A table edited in place: click a cell to edit it, Tab / Shift+Tab / Enter move, Esc ends.
  *  Hovering shows "+" on the right (add column) and bottom (add row); right-click deletes. */
+/** How a table is set in the LaTeX: the choices of the width (the block's `tab=`). */
+function tableFitItems(id) {
+  const cur = (paragraph(id) || {}).tab || '';
+  return [['', 'Automatic (scaled down if too wide)'], ['full', 'Always the width of the line'], ['none', 'As it is (never scaled)'], ['small', 'Small type'], ['footnotesize', 'Smaller type']]
+    .map(([v, label]) => ({ label: (cur === v ? '✓ ' : '') + label, action: () => act(() => { const q = paragraph(id); if (q) q.tab = v; }) }));
+}
+
 function tableGrid(id, rows, size, nativeClick) {
   const cols = Math.max(1, ...rows.map(r => r.length));
   const grid = h('div', { class: 'tgrid', style: { gridTemplateColumns: `repeat(${cols}, 1fr)`, fontSize: size + 'px' } });
@@ -2025,6 +2033,8 @@ function tableGrid(id, rows, size, nativeClick) {
           { sep: true },
           { label: 'Delete Row', danger: true, disabled: rows.length <= 1, action: () => edit(rs => { rs.splice(r, 1); return rs; }) },
           { label: 'Delete Column', danger: true, disabled: cols <= 1, action: () => edit(rs => rs.map(x => { x.splice(c, 1); return x; })) },
+          { sep: true },
+          { label: 'Width in LaTeX', submenu: tableFitItems(id) },
         ]);
       });
       grid.append(cell);
