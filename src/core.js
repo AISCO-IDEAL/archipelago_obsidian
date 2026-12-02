@@ -407,6 +407,17 @@
     }
   }
 
+  /** Where a caret at a place of the old text is in the new text, when the parts `segs` ({ from, to, len }: replaced by `len` characters)
+   *  were replaced: after a part it is shifted, inside one it goes behind it. */
+  const caretMap = segs => pos => {
+    let delta = 0;
+    for (const g of segs) {
+      if (pos >= g.to) delta += g.len - (g.to - g.from);
+      else if (pos > g.from) return g.from + delta + g.len;
+      else break;
+    }
+    return pos + delta;
+  };
   /** Display math (`$$ … $$`), images (`![caption](path)`) and tables (a paragraph of `|` lines with a rule) written into the
    *  text of heading `gid` become blocks of their own: each is replaced by its marker, and gets a new claim of the heading,
    *  linked to it. Returns { text, made: [{ p, at, end }] } (`at`..`end`: where the marker stands in `text`). */
@@ -427,6 +438,7 @@
     }
     found.sort((x, y) => x.at - y.at);
     let text = '', at = 0;
+    const segs = [];   // what was replaced, to carry a caret over
     for (const f of found) {
       if (f.at < at) continue;   // inside one found before (an image in a table, say)
       // its card on the Map says what it is (a table without a `Table:` line has it as its caption)
@@ -436,13 +448,104 @@
       const mk = markerOf(b.cid);
       text += value.slice(at, f.at);
       made.push({ p: b, at: text.length, end: text.length + mk.length });
+      segs.push({ from: f.at, to: f.end, len: mk.length });
       text += mk;
       at = f.end;
     }
     text += value.slice(at);
     for (const m of made) { const q = newClaimFor(d, s, gid, m.p); used.add(q.cid); q.needs.push(m.p.cid); }
-    return { text, made };
+    return { text, made, map: caretMap(segs) };
   }
+
+  // ---- citations in the text become claims ----
+  // A citation in the text (`[@key]`, `[@a; @b]`, `[see @a, p. 3]`, `[[note|@key]]`) is a claim with a marker, as a figure is a block: the
+  // claim can then be linked to other places on the Map. Typed or pasted into Prose, or coming back from Overleaf, it is turned into
+  // one at once; `absorbCitesAll` does it for what is in a document already.
+
+  /** The text with what is not text for the reader of citations (code, raw LaTeX, maths, markers) replaced by blanks, place for place. */
+  function maskedForCites(v) {
+    let out = '', fence = '';
+    for (const line of v.split('\n')) {
+      const was = fence;
+      fence = fenceAfter(fence, line);
+      out += (was || fence ? line.replace(/[^\n]/g, ' ') : line) + '\n';
+    }
+    out = out.slice(0, -1);
+    const blank = m => m.replace(/[^\n]/g, ' ');
+    return out.replace(/\$\$[^]*?\$\$/g, blank).replace(/`[^`\n]*`/g, blank).replace(/\$[^\s$][^$\n]*\$/g, blank).replace(/\{\{[A-Za-z0-9_-]+\}\}/g, blank);
+  }
+  /** The citations in a text, in order: [{ at, end, text, keys }]. */
+  function citesInText(v) {
+    const m = maskedForCites(v), found = [];
+    for (const x of m.matchAll(/\[\[([^\]\n]+)\]\]/g)) if (WIKI_KEY(x[1])) found.push({ at: x.index, end: x.index + x[0].length });
+    for (const x of m.matchAll(/\[[^\[\]\n]*@[^\[\]\n]*\](?!\()/g)) if (citeKeysFn(x[0]).length) found.push({ at: x.index, end: x.index + x[0].length });
+    found.sort((a, b) => a.at - b.at);
+    const r = [];
+    for (const f of found) if (!r.length || f.at >= r[r.length - 1].end) r.push({ ...f, text: v.slice(f.at, f.end), keys: citeKeysFn(v.slice(f.at, f.end)) });
+    return r;
+  }
+  /** Whether a citation says more than its keys (`[see @a, p. 3]`: a word before it, a place after it). */
+  const hasLocator = text => /[^\[\];,\s]/.test(text.replace(/\[\[[^\]]*\]\]/g, '').replace(/-?@[A-Za-z0-9_][\w:.#$%&+?<>~/-]*/g, ''));
+
+  /** Turn the citations of `value` (the text of heading `gid` of `s`) into claims of that heading, each with its marker where the
+   *  citation stood. A claim that cites the same keys already, is linked to something else (so it is cited there, and stays so) and
+   *  has a claim in this heading to be linked to, is used again: it is linked to that claim, and its marker stands here too.
+   *  `fresh`: the ids of claims made earlier in the same pass (they are not used again). Returns { text, made: [{ cid, at, end }], reused }
+   *  (`at`..`end` where the marker stands in `text`). */
+  function absorbCites(d, s, gid, value, fresh) {
+    const found = citesInText(value);
+    if (!found.length) return { text: value, made: [], reused: 0, map: p => p };
+    const used = IDS(d), blocks = blocksById(d), routed = routedCites(d, blocks), made = [], claims = claimsOf(s, gid);
+    const made0 = fresh || new Set();
+    const segs = [];
+    let text = '', at = 0, reused = 0;
+    for (const f of found) {
+      let cid = null;
+      if (!hasLocator(f.text)) {
+        for (const [id, it] of blocks) {
+          if (!it.cite || it.note || made0.has(id) || !routed.has(id) || !isCard(it.p) || !isPureCite(it.p) || hasLocator(it.p.claim)) continue;
+          if (citeKeysFn(it.p.claim).join() !== f.keys.join()) continue;
+          const t = claims.find(c => c !== it.p && c.cid && !isCiteClaim(c) && !linked(c, it.p));
+          if (!t) continue;
+          t.needs.push(id);
+          cid = id; reused++;
+          break;
+        }
+      }
+      if (!cid) {
+        const q = newParagraph({ claim: f.text, cid: randomId('c', used) });
+        // after the last claim or paragraph of this heading
+        const of = groupOf(s);
+        let k = -1;
+        s.paragraphs.forEach((p, j) => { if ((of[j] || '') === (gid || '') && (isCard(p) || isText(p))) k = j; });
+        if (k < 0) k = textSlot(s, gid) - 1;
+        s.paragraphs.splice(k + 1, 0, q);
+        claims.push(q);
+        made0.add(q.cid);
+        cid = q.cid;
+      }
+      text += value.slice(at, f.at);
+      const mk = markerOf(cid);
+      made.push({ cid, at: text.length, end: text.length + mk.length });
+      segs.push({ from: f.at, to: f.end, len: mk.length });
+      text += mk;
+      at = f.end;
+    }
+    text += value.slice(at);
+    return { text, made, reused, map: caretMap(segs) };
+  }
+  /** `absorbCites` for the text of every heading of a document. Returns the number of citations that were turned into claims. */
+  function absorbCitesAll(d) {
+    let n = 0;
+    const fresh = new Set();
+    for (const s of d.sections) for (const gid of headingsOf(s)) {
+      if (gid && !s.paragraphs.some(p => p.id === gid)) continue;
+      const text = getText(s, gid), r = absorbCites(d, s, gid, text, fresh);
+      if (r.made.length) { setText(s, gid, r.text); n += r.made.length; }
+    }
+    return n;
+  }
+
 
   /** Bring a document of format v1 to v2: every block that is linked to no claim is linked to the claim before it in its heading
    *  (else the first after it, the heading's own claim, or a new claim), and every link gets its marker at the end of the text
@@ -1317,7 +1420,7 @@
 
   return {
     uid, trimmed, oneLine, eq, newParagraph, newSection, newIdea, newDoc,
-    tosOf, noteTargets, MARK_RE, markerOf, isV2, blocksById, markersIn, splitMarkers, claimsOf, placeBlocks, lostCites, setCiteKeys, citeKeys, stripCites, isPureCite, isCiteClaim, routedCites, removeMarkers, absorbBlocks, migrate, formatLine,
+    absorbCites, absorbCitesAll, citesInText, hasLocator, tosOf, noteTargets, MARK_RE, markerOf, isV2, blocksById, markersIn, splitMarkers, claimsOf, placeBlocks, lostCites, setCiteKeys, citeKeys, stripCites, isPureCite, isCiteClaim, routedCites, removeMarkers, absorbBlocks, migrate, formatLine,
     kind, isBlock, isMarker, isCard, isText, textSlot, textIndexes, getText, setText, normalizeText, chunks, groupName, setGroupName, figure, tableRows, equation,
     groupOf, groupAt, endOfGroup, normalizeGroups, numbering, plan, inactiveIds, endGroup, endMarker, level, withLevel, openAt, pathOf, subtreeEnd, shiftLevels, depthBelow, MAX_LEVEL,
     parse, serialize, repair, check, assignIDs, isDocument, isFormatLine,

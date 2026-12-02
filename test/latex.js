@@ -228,5 +228,16 @@ console.log('blocks that are switched off');
   ok(C.serialize(mk('s2')).includes('inactive: s2') && C.serialize(C.parse(C.serialize(mk('s2')))) === C.serialize(mk('s2')), 'the switch is saved in the front matter and comes back');
   ok(L.toLatex(mk('s2'), {}).tex === L.toLatex(C.parse(C.serialize(mk('s2'))), {}).tex, 'the LaTeX is the same after saving and reading');
 }
+console.log('citations in the text');
+{
+  const R = require('../src/richtext.js');
+  const sp = R.spans('Eikonal [@gropp2020; @b2] and [see @c, p. 3] and [a@b.org] and [x](http://y.org) and [[n/@k1|@k1]].').filter(p => !p.mk);
+  ok(sp.filter(p => p.pcite).map(p => p.pcite.join()).join('|') === 'gropp2020,b2|c' && sp.find(p => p.pcite && p.pcite[0] === 'c').label === 'see @c, p. 3', 'Prose reads [@key], [@a; @b] and [see @a, p. 3] as citations, as the LaTeX does');
+  ok(!sp.some(p => p.pcite && p.t.includes('@b.org')) && sp.filter(p => p.link).length === 2, 'and nothing else: an address with @ is no citation, links stay links');
+  ok(sp.map(p => p.t).join('') === 'Eikonal [@gropp2020; @b2] and [see @c, p. 3] and [a@b.org] and [x](http://y.org) and [[n/@k1|@k1]].', 'the pieces are the text again');
+  const r = L.toLatex(C.parse('<!-- archipelago v1 -->\n# S\n<!-- island: id=s1 x=0 y=0 -->\n\nText [@a1].\n\n```{=latex}\n\\begin{tabular}{l} x \\cite{b2, c3} \\citep[p. 2]{d4} \\end{tabular}\n```\n'), { template: '{{body}}' });
+  ok([...r.cites].join() === 'a1,b2,c3,d4', 'what raw LaTeX cites goes into the bibliography as well', [...r.cites]);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

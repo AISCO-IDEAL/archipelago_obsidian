@@ -305,6 +305,8 @@
         k++;
         // a ```{=latex} block is raw LaTeX; any other fence is verbatim
         out.push(fence[2] ? body.join('\n') : '\\begin{verbatim}\n' + body.join('\n') + '\n\\end{verbatim}');
+        // what raw LaTeX cites is cited: its keys are in the bibliography too
+        if (fence[2]) for (const m of body.join('\n').matchAll(/\\cite[A-Za-z]*\*?(?:\[[^\]]*\]){0,2}\{([^}]*)\}/g)) for (const k of m[1].split(',')) if (C.trimmed(k)) ctx.cites.add(C.trimmed(k));
         continue;
       }
       if (listItem(l)) {
@@ -518,9 +520,11 @@
         if (typeof x === 'string') { run.push(x); continue; }
         const it = blocks.get(x.cid), b = it.p;
         if (it.cite) {
-          const keys = citesIn(it.note ? b.text : b.claim);
+          const said = it.note ? b.text : b.claim, keys = citesIn(said);
           keys.forEach(k => ctx.cites.add(k));
-          cites.push('%\n%% cite ' + x.cid + '\n\\cite{' + keys.join(',') + '}%\n');
+          // a claim that says nothing but its citation is written as it says it (`[see @a, p. 3]` keeps its words), else only its keys
+          const cite = C.isPureCite({ claim: said }) ? inline(C.trimmed(said), ctx) : '\\cite{' + keys.join(',') + '}';
+          cites.push('%\n%% cite ' + x.cid + '\n' + cite + '%\n');
           run.push('APGCITE' + (cites.length - 1) + 'Q');
           continue;
         }

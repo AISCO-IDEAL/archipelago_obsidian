@@ -272,7 +272,7 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
 
     console.log('menus and the template strip');
     await rclick(1100, 820);
-    ok((await ev('T.qa(".menu .item").map(i => i.textContent).join("|")')) === 'New Section Here|New Note Here|New Block Here▸', 'right-click on the water opens the menu inside the view');
+    ok((await ev('T.qa(".menu .item").map(i => i.textContent).join("|")')) === 'New Section Here|New Note Here|New Block Here▸|Turn Citations in the Text into Claims', 'right-click on the water opens the menu inside the view');
     await shot('03-menu');
     await key('Escape');
     ok(await ev('T.qa(".menu").length') === 0, 'Escape closes it');
@@ -418,6 +418,15 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
       await settle();
       ok(await ev('T.body("c1")') === '{{c1}}Alpha beta gamma delta.\n\nSecond paragraph.', 'a marker taken while the text is edited', await ev('T.body("c1")'));
       ok(await ev(`T.ui().shadow.activeElement === T.q('${sel}')`), 'the text keeps the focus');
+      // a citation typed into the text (Pandoc's form, with a place or words around the keys) becomes a claim with a marker, at once
+      const nClaims = await U('S.doc.sections.flatMap(s => s.paragraphs).length');
+      await ev(`(() => { const t = T.q('${sel}'); t.focus(); t.value = 'As shown before [@zed2020; @yan2021] and [see @xu2019, p. 3] it holds. {{c1}}'; t.dispatchEvent(new Event('input')); })()`);
+      await settle();
+      ok(/^As shown before \{\{c\w+\}\} and \{\{c\w+\}\} it holds\. \{\{c1\}\}$/.test(await ev('T.body("c1")')), 'a citation typed into the text became a claim with a marker, one for each', await ev('T.body("c1")'));
+      ok(await U('S.doc.sections.flatMap(s => s.paragraphs).filter(p => p.claim === "[@zed2020; @yan2021]" || p.claim === "[see @xu2019, p. 3]").length === 2'), 'each says the citation as it was written');
+      await ev(`T.ui().shadow.activeElement.blur()`);
+      ok(await waitFor(`T.qa('.prow[data-ids~="${pid}"] .pview .pchip.cite').length === 3`), 'shown as markers (with the one of the claim that cites)');
+      ok(await ev(`T.qa('.mnote .r-pcite').map(x => x.textContent).join('|')`) === '@zed2020; @yan2021|see @xu2019, p. 3', 'and the claims in the margin show the citation as a citation', await ev(`T.qa('.mnote .r-pcite').map(x => x.textContent)`));
       // back to the claim as it was
       await ev(`T.ui().testEdit(d => { const p = d.sections.flatMap(s => s.paragraphs).find(p => p.cid === "c1"); p.claim = p.claim.replace(" [[lit/@smith2020|@smith2020]]", ""); })`);
       await settle();
@@ -739,7 +748,8 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
       ok(await ev(`T.qa('.suggest .si').findIndex(e => e.classList.contains('on'))`) === 0, 'up and down');
       const second = await ev(`T.box(T.qa('.suggest .si')[1])`), secondLabel = await ev(`T.qa('.suggest .si .sl')[1].textContent`);
       await click(second.x, second.y);
-      ok(!(await ev('!!T.q(".suggest")')) && (await ev('T.body("c3")')).includes(`[[`) && (await ev('T.body("c3")')).includes(secondLabel), 'a click on a suggestion takes that one (the field keeps the focus)', { secondLabel, text: await ev('T.body("c3")') });
+      // (a literature note is a citation: it is taken out of the text into a claim at once, and stands there as a marker)
+      ok(!(await ev('!!T.q(".suggest")')) && ((await ev('T.body("c3")')).includes(`[[`) && (await ev('T.body("c3")')).includes(secondLabel) || await U(`S.doc.sections.flatMap(s => s.paragraphs).some(p => p.claim.includes(${JSON.stringify(secondLabel)}) && p.claim.startsWith('[['))`)), 'a click on a suggestion takes that one (the field keeps the focus)', { secondLabel, text: await ev('T.body("c3")') });
       await ev('T.ui().undo(); T.ui().undo()');
       await focusEnd(); await type(' [[Not');
       await waitFor(`T.qa('.suggest .si .sl').some(e => e.textContent === 'Note')`);
@@ -751,14 +761,16 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
       ok(await waitFor(`T.qa('.suggest .si .sl').some(e => e.textContent === 'notekey2025')`), '[@ offers the citation keys (of the .bib files and the literature notes)', await labels());
       await key('Tab');
       ok((await ev('T.body("c3")')).endsWith('[@notekey2025'), 'Tab takes it');
-      await type('] and [[@notek');
+      await type(']');   // the citation is complete: a claim with a marker (the field is drawn again, the caret is behind the marker)
+      await sleep(400);
+      await type(' and [[@notek');
       ok(await waitFor(`T.qa('.suggest .si .sl').some(e => e.textContent === '@notekey2025')`), 'a literature note is offered by its @key', await labels());
       await key('Enter');
-      ok((await ev('T.body("c3")')).includes('[[Papers/Source/@notekey2025|@notekey2025]]'), 'and inserted as [[path|@key]], which is a citation', await ev('T.body("c3")'));
+      ok(await U(`S.doc.sections.flatMap(s => s.paragraphs).some(p => p.claim === '[[Papers/Source/@notekey2025|@notekey2025]]')`), 'and inserted as [[path|@key]], which is a citation: a claim with a marker where it was', await ev('T.body("c3")'));
       await type(' x'); await key('Escape');
       await ev(`T.q('.prow[data-ids~="${sid3}"] .pedit').blur()`);
       await sleep(200);
-      ok(await ev(`(() => { const v = T.q('.prow[data-ids~="${sid3}"] .pview'); return v.querySelectorAll('.r-link').length === 2 && v.querySelectorAll('.r-cite').length === 1 && !v.textContent.includes('[['); })()`), 'links are shown as links (a citation as a @key chip) and not as [[…]]');
+      ok(await ev(`(() => { const v = T.q('.prow[data-ids~="${sid3}"] .pview'); return v.querySelectorAll('.r-link').length === 1 && v.querySelectorAll('.pchip.cite').length >= 2 && !v.textContent.includes('[['); })()`), 'links are shown as links (a citation as a marker, with the claim in the margin) and not as [[…]]');
       await ev('window.__opened = null; window.__origOpen = app.workspace.openLinkText; app.workspace.openLinkText = (...a) => { window.__opened = a; return Promise.resolve(); }');
       const lb = await ev(`T.box(T.q('.prow[data-ids~="${sid3}"] .pview .r-link:not(.r-cite)'))`);
       await click(lb.x, lb.y);
@@ -794,7 +806,8 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
       await ev('T.ui().setLevel("latex")');
       await waitFor('!!T.q("#latex .texsrc")');
       tx = await latex();
-      ok(tx.includes('As shown before \\cite[p. 7]{knuth84}, 50\\% of\\_all.'), 'a citation becomes \\cite, and % and _ are escaped', tx.match(/As shown before[^\n]*/));
+      const inl = t => t.replace(/%\n%% cite \S+\n/g, '').replace(/%\n/g, '');   // a citation claim's \cite stands in the text between comment lines
+      ok(inl(tx).includes('As shown before \\cite[p. 7]{knuth84}, 50\\% of\\_all.'), 'a citation becomes \\cite, and % and _ are escaped', tx.match(/As shown before[^\n]*/));
       ok(await has(`${TEXDIR}/tex.bib`), 'the document has its .bib from the start (empty)');
       ok(await waitFor('T.qa(".tn.warn").some(e => e.textContent.includes("Unknown citation key knuth84"))'), 'so a key that is nowhere is reported as unknown');
       fs.appendFileSync(path.join(vault, TEXDIR, 'tex.bib'), '@book{knuth84,\n  author = {Donald E. Knuth},\n  title = {The {\\TeX}book},\n  publisher = {Addison-Wesley},\n  year = {1984}\n}\n');
@@ -826,7 +839,7 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
       ok(docBib.includes('@article{libkey2025,') && !docBib.includes('other2020') && docBib.includes('@book{knuth84,'), 'the zip and the sync copy only the cited entry into it, and the existing ones stay');
       ok(/@misc\{notekey2025,[^]*author = \{Ada Lovelace and Alan Turing\}[^]*title = \{\{Note Entry Title\}\}/.test(docBib), 'a key that no .bib has comes from the front matter of its literature note');
       tx = await latex();
-      ok(tx.includes('See \\cite{libkey2025} and \\cite{missing2024} and \\cite{notekey2025}.'), 'the links are \\cite in the LaTeX', tx.match(/See \\cite[^\n]*/));
+      ok(inl(tx).includes('See \\cite{libkey2025} and \\cite{missing2024} and \\cite{notekey2025}.'), 'the links are \\cite in the LaTeX', tx.match(/See[^\n]*/));
       ok(await ev('T.qa(".tn.warn").some(e => e.textContent.includes("Unknown citation key missing2024"))') && !(await ev('T.qa(".tn.warn").some(e => e.textContent.includes("libkey2025"))')), 'a key that is nowhere is reported, the found one is not');
       // double-click on a line: its paragraph in Prose
       await ev(`(() => { const row = T.qa('.tl').find(r => r.textContent.includes('As shown before')); row.scrollIntoView({ block: 'center' }); })()`);

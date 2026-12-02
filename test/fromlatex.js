@@ -210,5 +210,17 @@ console.log('a note with a citation in the text (format v2)');
   ok(r1.changed === 0 && C.serialize(d1) === base, 'its own export changes nothing', r1.report);
 }
 
+console.log('a citation that is new in the .tex becomes a claim');
+{
+  const src = C.formatLine + '\n# S\n<!-- island: id=s1 x=0 y=0 -->\n\nWords here.\n\n<!-- claim: Claim | id=c1 -->\n';
+  const o = { template: '{{body}}' }, d = C.parse(src), tex = L.toLatex(d, o).tex;
+  const t2 = tex.replace('Words here.', 'Words \\cite[see][p. 3]{k9} here \\cite{k8}.');
+  const d1 = C.parse(src), r = F.importTex(d1, { ...o, theirs: t2, base: tex }), s = d1.sections[0];
+  const cl = s.paragraphs.filter(p => C.isCiteClaim(p));
+  ok(cl.length === 2 && cl.map(p => p.claim).join('|') === '[see @k9, p. 3]|[@k8]' && /^Words \{\{c\w+\}\} here \{\{c\w+\}\}\.$/.test(C.getText(s, '')), 'a \\cite typed in Overleaf: a claim with a marker where it stood', [cl.map(p => p.claim), C.getText(s, '')]);
+  const back = L.toLatex(d1, o).tex;
+  ok(back.includes('\\cite[see][p. 3]{k9}') && back.includes('\\cite{k8}') && F.importTex(C.parse(C.serialize(d1)), { ...o, theirs: back }).changed === 0, 'it is a \\cite again, with its words, and the next import changes nothing');
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

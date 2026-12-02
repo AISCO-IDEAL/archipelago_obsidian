@@ -298,7 +298,7 @@ button { cursor: default; box-shadow: none; }
 
 /* ---- links, subsection tools, suggestions ---- */
 .r-link { color: var(--accent); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent); cursor: pointer; }
-.r-cite { display: inline-block; max-width: 16em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; font-size: 0.9em;
+.r-cite, .r-pcite { display: inline-block; max-width: 16em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; font-size: 0.9em;
   background: color-mix(in srgb, var(--accent) 12%, transparent); border-radius: 3px; padding: 0 4px; text-decoration: none; }
 .region .gtools { position: absolute; top: 2px; right: 6px; display: flex; gap: 2px; opacity: 0; pointer-events: auto; }
 .region:hover .gtools { opacity: 1; }

@@ -772,6 +772,13 @@ async function create(t, local, ev) {
   }
 }
 
+/** Every citation in the text of the document becomes a claim with a marker (new ones are, as they are typed). */
+function convertCitations() {
+  let n = 0;
+  act(() => { n = C.absorbCitesAll(S.doc); });
+  setStatus(n ? `${n} citation${n > 1 ? 's' : ''} in the text became claims` : 'There are no citations in the text to turn into claims');
+}
+
 function deleteOne(id) { S.selection = new Set([id]); deleteSelection(); }
 
 // ---- selection ----
@@ -1539,6 +1546,8 @@ function buildMap(main) {
       { label: 'New Section Here', action: () => addSection(w) },
       { label: 'New Note Here', action: () => addIdea(w) },
       { label: 'New Block Here', submenu: blockItems(w) },
+      { sep: true },
+      { label: 'Turn Citations in the Text into Claims', action: convertCitations },
     ]);
   });
 
@@ -2134,7 +2143,9 @@ function richNodes(text, base) {
     if (p.mk) return [];
     // `base`: where the text starts in the text field. Every piece then says where its source is (data-ss, length data-sl; data-plain:
     // what is shown is the source, character by character), so that a point in the shown text can be turned into a place in the source
-    const mark = el => { if (base !== undefined) { el.dataset.ss = String(base + at); el.dataset.sl = String(p.t.length); if (!p.link) el.dataset.plain = '1'; } return el; };
+    const mark = el => { if (base !== undefined) { el.dataset.ss = String(base + at); el.dataset.sl = String(p.t.length); if (!p.link && !p.pcite) el.dataset.plain = '1'; } return el; };
+    // a citation in Pandoc's form, [@key]: shown as the chip of a citation, as the wiki links to literature notes are
+    if (p.pcite) return [mark(h('span', { class: 'r-pcite', title: 'Citation: ' + p.pcite.join(', ') }, p.label))];
     if (p.link) {
       // a link to a note, a literature note (a citation) or a web page; Ctrl+click opens it (in Prose a plain click does)
       return [mark(h('span', { class: 'r-link' + (p.cite ? ' r-cite' : ''), title: p.link + ' (Ctrl+click to open)', data: { link: p.link, url: p.url ? '1' : '' } }, p.cite ? '@' + p.cite : p.label))];
@@ -2462,7 +2473,7 @@ function textEditor(sid, gid, ids) {
       }
     }
     drafts.set(key, ta.value);
-    let absorbed = null;
+    let absorbed = null, caret = ta.selectionStart;
     change(() => {
       const q = section(sid);
       if (!q) return;
@@ -2470,16 +2481,18 @@ function textEditor(sid, gid, ids) {
       // `$$ … $$`, an image or a table written here becomes a block with a claim of its own, linked to it; its marker stays
       if (C.isV2(S.doc)) {
         const r = C.absorbBlocks(S.doc, q, gid, v);
-        if (r.made.length) { v = r.text; absorbed = r; autoLayout(); }
+        if (r.made.length) { v = r.text; absorbed = r; caret = r.map(caret); autoLayout(); }
+        // a citation written here ([@key], [[note|@key]]) becomes a claim with a marker, to be linked to other places too
+        const c = C.absorbCites(S.doc, q, gid, v);
+        if (c.made.length) { v = c.text; absorbed = c; caret = c.map(caret); }
       }
       C.setText(q, gid, v);
       // a marker typed, pasted or deleted here: the links of its block follow (see core.js)
       if (C.isV2(S.doc)) C.placeBlocks(S.doc, new Set([q.id + '|' + (gid || '')]));
     });
     if (absorbed) {
-      const end = absorbed.made[absorbed.made.length - 1].end;
       ta.value = bulletsDisplay(absorbed.text);
-      ta.setSelectionRange(end, end);
+      ta.setSelectionRange(caret, caret);   // where the caret was, carried over what was replaced (typing goes on where it was)
       drafts.set(key, ta.value);
       breakUndo = true;
       requestRender();   // the new claims in the margin, the block below the text
@@ -3667,6 +3680,7 @@ return {
     return false;
   },
   writeProject: writeProjectFiles,
+  convertCitations,
   /** The text of the heading that the claim `cid` is under (for tests). */
   bodyOf: cid => { for (const s of S.doc.sections) { const k = s.paragraphs.findIndex(p => p.cid === cid); if (k >= 0) return C.getText(s, C.groupOf(s)[k] || ''); } return null; },
   group: groupSelection, ungroup: ungroupSelection, undo, redo, check: () => C.check(currentText()),

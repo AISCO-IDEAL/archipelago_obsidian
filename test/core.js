@@ -248,5 +248,42 @@ console.log('citations placed in the text (markers of claims with a citation)');
   ok(C.getText(s4, '') === 'Intro{{c1}} text.' && C.groupOf(s4)[s4.paragraphs.findIndex(p => p.cid === 'c1')] === null && !C.getText(s4, g4).includes('{{c1}}'), 'a heading without a claim to link: the claim moves there', [C.getText(s4, ''), C.getText(s4, g4)]);
 }
 
+console.log('citations in the text become claims');
+{
+  require('../src/latex.js');   // it installs the reader of citations that knows [@key] (as the plugin has it)
+  const src = C.formatLine + '\n# S\n<!-- island: id=s1 x=0 y=0 -->\n\nIntro [@a1] and [see @b2, p. 3], [[x/@c3|@c3]]. Code `[@z]` and $$ [@y] $$ stay.\n\n<!-- claim: Own | id=c9 -->\n\n## G\n\nG [@a1] here.\n\n<!-- claim: G claim | id=c8 -->\n';
+  const d = C.parse(src), s = d.sections[0];
+  ok(C.citesInText('x [@a] `[@b]` $[@c]$ [[n/@d|@d]] [l](u) [e@f.org]').map(c => c.keys.join()).join('|') === 'a|d', 'citesInText: citations only, not code, maths, links or addresses');
+  ok(C.hasLocator('[see @a, p. 3]') && !C.hasLocator('[@a; @b]') && !C.hasLocator('[[x/@a|@a]]'), 'hasLocator: words around the keys');
+  const n = C.absorbCitesAll(d);
+  C.placeBlocks(d);
+  const g = s.paragraphs.find(p => C.kind(p) === 'group').id, text = C.getText(s, ''), tg = C.getText(s, g);
+  ok(n === 4 && /^Intro \{\{c\w+\}\} and \{\{c\w+\}\}, \{\{c\w+\}\}\. Code `\[@z\]` and \$\$ \[@y\] \$\$ stay\.$/.test(text) && /^G \{\{c\w+\}\} here\.$/.test(tg), 'every citation of the text became a marker, code and maths stay', [n, text, tg]);
+  const cl = s.paragraphs.filter(p => p.cid && C.isCiteClaim(p) && p.cid !== 'c9');
+  ok(cl.map(p => p.claim).join('|') === '[@a1]|[see @b2, p. 3]|[[x/@c3|@c3]]|[@a1]', 'each is a claim that says the citation as it was written', cl.map(p => p.claim));
+  ok(C.placeBlocks(d) === false && C.absorbCitesAll(d) === 0, 'and markers and links agree, a second pass finds nothing');
+  // a caret is carried over what was replaced: typing goes on where it was
+  {
+    const dc = C.parse(C.formatLine + '\n# S\n<!-- island: id=s1 x=0 y=0 -->\n\nx\n'), sc = dc.sections[0];
+    const v = 'See [@a1] and more';
+    const r = C.absorbCites(dc, sc, '', v);
+    const mk = C.markerOf(r.made[0].cid);
+    ok(r.text === 'See ' + mk + ' and more' && r.map(v.length) === r.text.length && r.map(10) === 4 + mk.length && r.map(2) === 2 && r.map(7) === 4 + mk.length, 'absorbCites: a caret before is where it was, inside goes behind the marker, after is shifted', [r.text, r.map(v.length), r.map(10), r.map(7)]);
+  }
+  // used again: a claim that cites the same keys, is linked elsewhere, and has a claim here to be linked to
+  const d2 = C.parse(C.formatLine + '\n# S\n<!-- island: id=s1 x=0 y=0 -->\n\n<!-- claim: Target | id=c1 -->\n\n<!-- claim: [@a1] | id=c2 -->\n\n## G\n\nG [@a1] here.\n\n<!-- claim: G claim | id=c3 -->\n');
+  d2.sections[0].paragraphs.find(p => p.cid === 'c1').needs = ['c2'];
+  C.placeBlocks(d2);
+  const before = d2.sections[0].paragraphs.length, k = C.absorbCitesAll(d2);
+  C.placeBlocks(d2);
+  ok(k === 1 && d2.sections[0].paragraphs.length === before && d2.sections[0].paragraphs.find(p => p.cid === 'c3').needs.join() === 'c2', 'a claim that cites the same and is linked elsewhere is used again: linked to the claim here', [k, d2.sections[0].paragraphs.find(p => p.cid === 'c3').needs]);
+  const g2 = d2.sections[0].paragraphs.find(p => C.kind(p) === 'group').id;
+  ok(C.getText(d2.sections[0], g2) === 'G {{c2}} here.' && C.getText(d2.sections[0], '').includes('{{c2}}'), 'its marker stands in both texts', [C.getText(d2.sections[0], ''), C.getText(d2.sections[0], g2)]);
+  // not used again when it would be cited nowhere else: a new claim
+  const d3 = C.parse(C.formatLine + '\n# S\n<!-- island: id=s1 x=0 y=0 -->\n\nHere [@a1].\n\n<!-- claim: [@a1] | id=c2 -->\n\n## G\n\nAnd [@a1].\n\n<!-- claim: G claim | id=c3 -->\n');
+  const k3 = C.absorbCitesAll(d3);
+  ok(k3 === 2 && d3.sections[0].paragraphs.filter(p => C.isCiteClaim(p)).length === 3, 'a claim that is cited where it stands only is not used again: a new claim for each citation', [k3, d3.sections[0].paragraphs.filter(p => C.isCiteClaim(p)).length]);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

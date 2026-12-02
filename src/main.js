@@ -626,6 +626,7 @@ module.exports = class ArchipelagoPlugin extends Plugin {
     onView('show-latex', 'Show LaTeX', ui => ui.setLevel('latex'));
     onView('show-pdf', 'Show PDF', ui => ui.setLevel('pdf'));
     onView('compile', 'Compile the PDF', ui => ui.compile());
+    onView('convert-citations', 'Turn the citations in the text into claims', ui => ui.convertCitations());
     onView('write-project', 'Write the project files into the document folder (.tex, .bib, images)', ui => ui.writeProject());
     onView('overleaf-sync', 'Sync with Overleaf', ui => ui.syncOverleaf());
     onView('fit', 'Fit the whole map in view', ui => ui.fit());

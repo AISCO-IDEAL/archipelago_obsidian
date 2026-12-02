@@ -59,6 +59,31 @@
     }
   }
 
+  const CITE_KEY = /^@([A-Za-z0-9_][\w:.#$%&+?<>~/-]*)/;
+  /** `[@key]`, `[@a; @b]`, `[see @a, p. 3]` at the start of `s`: { len, keys, label } or null. As latex.js reads them: every part
+   *  between the semicolons has an @key (at its start or after a blank). */
+  function pandocCite(s) {
+    const e = s.indexOf(']');
+    if (e < 3 || s[e + 1] === '(') return null;
+    const inner = s.slice(1, e);
+    if (inner.includes('\n') || inner.includes('[')) return null;
+    const parts = inner.split(';').map(x => x.trim());
+    if (parts.some(p => !p.includes('@'))) return null;
+    const keys = [];
+    let pre = '', post = '';
+    for (const [n, part] of parts.entries()) {
+      const at = part.search(/(^|\s)-?@/);
+      if (at < 0) return null;
+      const rest = part.slice(at).replace(/^\s/, '').replace(/^-/, ''), m = rest.match(CITE_KEY);
+      if (!m) return null;
+      const key = m[1].replace(/[.,:;]+$/, '');
+      keys.push(key);
+      if (n === 0) pre = part.slice(0, at).trim();
+      if (n === parts.length - 1) post = rest.slice(1 + key.length).replace(/^,/, '').trim();
+    }
+    return { len: e + 1, keys, label: (pre ? pre + ' ' : '') + keys.map(k => '@' + k).join('; ') + (post ? ', ' + post : '') };
+  }
+
   /** A link at the start of `s`: `[[target|alias]]` (Obsidian's; a note whose name or alias starts with @ is a literature note,
    *  cited as `@key`) or `[label](url)`. { len, link, label, cite } or null. */
   function linkAt(s) {
@@ -103,6 +128,9 @@
         if (ch === '[') {
           const l = linkAt(s.slice(i));
           if (l) { flush(); push(s.slice(i, i + l.len), style, false, { link: l.link, label: l.label, cite: l.cite, url: !!l.url }); i += l.len; continue; }
+          // a citation in Pandoc's form: [@key], [@a; @b], [see @a, p. 3] (the LaTeX takes these too)
+          const c = pandocCite(s.slice(i));
+          if (c) { flush(); push(s.slice(i, i + c.len), style, false, { pcite: c.keys, label: c.label }); i += c.len; continue; }
         }
         if (ch === 'h' && (i === 0 || /[\s(]/.test(s[i - 1]))) {
           // a bare web address is a link too (not the dot, comma or bracket that ends the sentence)
