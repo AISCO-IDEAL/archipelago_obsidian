@@ -362,7 +362,9 @@ button { cursor: default; box-shadow: none; }
 .pview .pblk-x { position: absolute; top: 2px; right: 2px; z-index: 3; display: none; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%;
   background: var(--hover); color: var(--secondary); font: 13px/18px var(--sans); text-align: center; cursor: pointer; }
 .pview .pblk:hover .pblk-x { display: block; }
-.pchip.cite { color: #1971c2; background: rgba(25, 113, 194, 0.12); }
+/* the marker of a citation: neutral (the text colour of the theme, dark on light and light on dark), so that it is none of the hues of the
+   sections, and not the colour of the markers of blocks, which take the hue of their section */
+.pchip.cite { color: var(--text); background: color-mix(in srgb, var(--text) 12%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 32%, transparent); }
 .dlg-back { position: absolute; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.25); }
 .dlg { max-width: 420px; padding: 16px 18px; border-radius: 10px; background: var(--paper); box-shadow: 0 8px 30px rgba(0, 0, 0, 0.3); display: flex; flex-direction: column; gap: 14px; }
 .dlg-msg { font: 13px/1.4 var(--sans); }
@@ -376,7 +378,7 @@ button { cursor: default; box-shadow: none; }
   tab-size: 4; color: transparent; pointer-events: none; overflow: hidden; }
 .pwrap:focus-within .phl { display: block; }
 .phl .mk { border-radius: 4px; background: rgba(var(--hue), 0.2); box-shadow: 0 0 0 1px rgba(var(--hue), 0.35); }
-.phl .mk.cite { background: rgba(25, 113, 194, 0.18); box-shadow: 0 0 0 1px rgba(25, 113, 194, 0.4); }
+.phl .mk.cite { background: color-mix(in srgb, var(--text) 13%, transparent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 38%, transparent); }
 .pview .pchip { cursor: grab; }
 .pghost { position: absolute; z-index: 60; pointer-events: none; padding: 1px 8px; border-radius: 9px; background: var(--paper); box-shadow: 0 3px 10px rgba(0, 0, 0, 0.3); font: 11px/17px var(--mono); }
 .pcaret { position: absolute; z-index: 60; width: 2px; margin-left: -1px; background: var(--accent); pointer-events: none; }
@@ -386,3 +388,6 @@ button { cursor: default; box-shadow: none; }
 .pdock:empty { display: none !important; }
 .pdock > .pblock { margin: 4px 0; opacity: 0.9; }
 .phl .mk { cursor: grab; }
+.phl .mk.hot { background: rgba(var(--hue), 0.4); box-shadow: 0 0 0 2px var(--accent); }
+.phl .mk.cite.hot { background: color-mix(in srgb, var(--text) 28%, transparent); }
+.pdock > .hot { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }

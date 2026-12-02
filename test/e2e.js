@@ -326,6 +326,8 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
     await ev(`T.q('.pview .pblk').scrollIntoView({ block: 'center' })`);
     ok(await ev(`(() => { const b = T.q('.pview .pblk'), r = b.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2; const ta = T.ui().shadow.elementsFromPoint(x, y).find(e => e.classList && e.classList.contains('pedit')); return !!ta; })()`), 'the text field lies on top of it (clicks are handed on to the block)');
     ok(await ev(`(() => { const w = T.q('.pview .pblk').closest('.pwrap'), t = w.querySelector('.pedit'); t.focus(); return true; })()`) && await waitFor('(() => { const d = T.qa(".pdock").find(x => x.querySelector(".pfig img")); return !!d && d.getBoundingClientRect().height > 20; })()', 3000), 'while the text is edited, its blocks stay in view below it');
+    ok(await ev(`(() => { const t = T.ui().shadow.activeElement, i = t.value.indexOf('{{') + 3; t.setSelectionRange(i, i); t.dispatchEvent(new KeyboardEvent('keyup')); const d = T.qa('.pdock').find(x => x.querySelector('.pfig img')); return d.querySelector('.hot') !== null || d.children[0].classList.contains('hot'); })()`), 'the caret in a marker lights the block below it');
+    ok(await ev(`(() => { const d = T.qa('.pdock > .pblock').find(x => x.querySelector('.pfig img')) || T.qa('.pdock > *')[0]; d.dispatchEvent(new MouseEvent('mouseenter')); return T.qa('.phl .mk.hot').length > 0; })()`), 'and the block below, pointed at, lights its marker');
     await ev(`T.ui().shadow.activeElement.blur()`);
     ok(await waitFor('T.qa(".pfig img").some(i => i.naturalWidth > 0)', 5000), 'which Prose shows');
     await ev('T.ui().undo()');
@@ -350,7 +352,7 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
       ok(await U('(() => { const b = S.doc.sections.flatMap(s => s.paragraphs).filter(p => p.text === "$$ a+b $$")[0]; return !!b && !S.doc.sections.flatMap(s => s.paragraphs).some(p => p.needs.includes(b.cid)); })()'), 'and the link of its block with the claim: the block is on the Map only');
       await ev(`T.ui().shadow.activeElement.blur()`);
     }
-    // the citation of a claim has a marker (blue) in the text; its last one is not deleted without asking
+    // the citation of a claim has a marker in the text; its last one is not deleted without asking
     {
       const c1 = await ev('T.para("c1").claim');
       await ev(`T.ui().testEdit(d => { const p = d.sections.flatMap(s => s.paragraphs).find(p => p.cid === "c1"); p.claim += " [[lit/@smith2020|@smith2020]]"; })`);
@@ -358,7 +360,7 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
       await settle();
       const pid = await ev('T.para("c1").id');
       ok(/\{\{c1\}\}$/.test(await ev('T.body("c1")')), 'a claim that cites has its marker at the end of the text of its heading', await ev('T.body("c1")'));
-      ok(await waitFor('T.qa(".pchip.cite").length === 1 && T.q(".pchip.cite").textContent.includes("@smith2020")'), 'shown as a blue chip with the key');
+      ok(await waitFor('T.qa(".pchip.cite").length === 1 && T.q(".pchip.cite").textContent.includes("@smith2020")'), 'shown as a chip with the key');
       const focusEnd = () => ev(`(() => { const t = T.q('.prow[data-ids~="${pid}"] .pedit'); t.focus(); t.setSelectionRange(t.value.length, t.value.length); })()`);
       await focusEnd();
       await key('Backspace');

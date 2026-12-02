@@ -2396,9 +2396,34 @@ function textEditor(sid, gid, ids) {
   const dock = h('div', { class: 'pdock' });
   const paintDock = () => {
     const blocks = C.blocksById(S.doc), off = C.plan(S.doc).hidden;
-    dock.replaceChildren(...C.markersIn(ta.value, blocks).map(cid => blocks.get(cid)).filter(it => !it.cite && !off.has(it.p.id)).map(it => proseBlock(it.p, C.kind(it.p), sid)));
+    dock.replaceChildren(...[...new Set(C.markersIn(ta.value, blocks))].map(cid => [cid, blocks.get(cid)]).filter(([, it]) => !it.cite && !off.has(it.p.id)).map(([cid, it]) => {
+      const el = proseBlock(it.p, C.kind(it.p), sid);
+      el.dataset.cid = cid;
+      el.addEventListener('mouseenter', () => setHot(cid));
+      el.addEventListener('mouseleave', () => caretHot());
+      return el;
+    }));
   };
-  const paint = () => { paintHl(); paintDock(); view.replaceChildren(...(ta.value ? markedNodes(ta.value, sid) : [h('span', { class: 'ph' }, ph)])); };
+  // The marker that the caret or the pointer is on, and the block it stands for, are lit together: that is how a block below the field
+  // is told from the place in the text.
+  let hot = '';
+  const applyHot = () => {
+    for (const el of hl.querySelectorAll('.mk')) el.classList.toggle('hot', !!hot && el.dataset.cid === hot);
+    for (const el of dock.children) el.classList.toggle('hot', !!hot && el.dataset.cid === hot);
+  };
+  const setHot = cid => { hot = cid; applyHot(); };
+  const caretHot = () => {
+    const pos = ta.selectionStart, r = shadow.activeElement === ta ? markerRanges(ta.value).find(m => pos >= m.a && pos <= m.b) : null;
+    setHot(r ? r.cid : '');
+  };
+  const paint = () => { paintHl(); paintDock(); applyHot(); view.replaceChildren(...(ta.value ? markedNodes(ta.value, sid) : [h('span', { class: 'ph' }, ph)])); };
+  for (const ev of ['keyup', 'mouseup', 'focus', 'input']) ta.addEventListener(ev, caretHot);
+  ta.addEventListener('blur', () => setHot(''));
+  ta.addEventListener('mousemove', e => {
+    if (shadow.activeElement !== ta) return;
+    const mk = [...hl.querySelectorAll('.mk')].find(m => { const r = m.getBoundingClientRect(); return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom; });
+    if (mk) setHot(mk.dataset.cid); else caretHot();
+  });
   paint();
   styleable(ta);
   const sync = () => {
@@ -2612,7 +2637,7 @@ function dragMarker(e, chip, ta) {
   };
   W.addEventListener('pointermove', mv); W.addEventListener('pointerup', up); W.addEventListener('pointercancel', up);
 }
-/** The marker of a claim with a citation: blue, with the keys it cites. */
+/** The marker of a claim with a citation: neutral (not a hue of a section, not the colour of a block), with the keys it cites. */
 function citeChip(p) {
   const text = p.claim !== undefined ? p.claim : p.text, keys = C.citeKeys(text), label = keys.map(k => '@' + k).join(', ');
   return h('span', { class: 'pchip cite', title: 'Cited here: ' + text + ' (' + p.cid + ')' }, label.length > 40 ? label.slice(0, 40) + '…' : label);
