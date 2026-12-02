@@ -523,7 +523,7 @@
           const said = it.note ? b.text : b.claim, keys = citesIn(said);
           keys.forEach(k => ctx.cites.add(k));
           // a claim that says nothing but its citation is written as it says it (`[see @a, p. 3]` keeps its words), else only its keys
-          const cite = C.isPureCite({ claim: said }) ? inline(C.trimmed(said), ctx) : '\\cite{' + keys.join(',') + '}';
+          const cite = C.isPureCite({ claim: said }) && C.hasLocator(said) ? inline(C.trimmed(said), ctx) : '\\cite{' + keys.join(',') + '}';
           cites.push('%\n%% cite ' + x.cid + '\n' + cite + '%\n');
           run.push('APGCITE' + (cites.length - 1) + 'Q');
           continue;

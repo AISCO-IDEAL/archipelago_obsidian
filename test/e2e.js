@@ -427,6 +427,14 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
       await ev(`T.ui().shadow.activeElement.blur()`);
       ok(await waitFor(`T.qa('.prow[data-ids~="${pid}"] .pview .pchip.cite').length === 3`), 'shown as markers (with the one of the claim that cites)');
       ok(await ev(`T.qa('.mnote .r-pcite').map(x => x.textContent).join('|')`) === '@zed2020; @yan2021|see @xu2019, p. 3', 'and the claims in the margin show the citation as a citation', await ev(`T.qa('.mnote .r-pcite').map(x => x.textContent)`));
+      // a link to a heading of the document jumps there
+      await ev(`(() => { const t = T.q('${sel}'); t.focus(); t.value = t.value + ' see [[#Related Work|related work]]'; t.dispatchEvent(new Event('input')); t.blur(); })()`);
+      await settle();
+      await ev(`T.q('.prow[data-ids~="${pid}"] .pview .r-link[data-link^="#"]').scrollIntoView({ block: 'center' })`);
+      const hl2 = await ev(`T.box(T.q('.prow[data-ids~="${pid}"] .pview .r-link[data-link^="#"]'))`);
+      await click(hl2.x, hl2.y);
+      ok(await waitFor('T.qa(".sechead.flash, .ghead.flash").length === 1'), 'a link to a heading of the document jumps there, and lights it up');
+      ok(await ev(`T.q('.sechead.flash input, .ghead.flash input').value`) === 'Related Work', 'the one it names');
       // back to the claim as it was
       await ev(`T.ui().testEdit(d => { const p = d.sections.flatMap(s => s.paragraphs).find(p => p.cid === "c1"); p.claim = p.claim.replace(" [[lit/@smith2020|@smith2020]]", ""); })`);
       await settle();
@@ -763,6 +771,7 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
       ok((await ev('T.body("c3")')).endsWith('[@notekey2025'), 'Tab takes it');
       await type(']');   // the citation is complete: a claim with a marker (the field is drawn again, the caret is behind the marker)
       await sleep(400);
+      ok(await U(`S.doc.sections.flatMap(s => s.paragraphs).some(p => /^\\[\\[[^\\]|]*@notekey2025\\|@notekey2025\\]\\]$/.test(p.claim))`), '[@key] of a literature note becomes a claim that links to the note: [[note|@key]], Obsidian\'s own form', await U(`S.doc.sections.flatMap(s => s.paragraphs).filter(p => p.claim.includes('notekey2025')).map(p => p.claim)`));
       await type(' and [[@notek');
       ok(await waitFor(`T.qa('.suggest .si .sl').some(e => e.textContent === '@notekey2025')`), 'a literature note is offered by its @key', await labels());
       await key('Enter');

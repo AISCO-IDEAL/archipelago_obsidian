@@ -268,7 +268,19 @@ console.log('citations in the text become claims');
     const v = 'See [@a1] and more';
     const r = C.absorbCites(dc, sc, '', v);
     const mk = C.markerOf(r.made[0].cid);
-    ok(r.text === 'See ' + mk + ' and more' && r.map(v.length) === r.text.length && r.map(10) === 4 + mk.length && r.map(2) === 2 && r.map(7) === 4 + mk.length, 'absorbCites: a caret before is where it was, inside goes behind the marker, after is shifted', [r.text, r.map(v.length), r.map(10), r.map(7)]);
+    ok(r.text === 'See ' + mk + ' and more' && r.map(v.length) === r.text.length && r.map(10) === 10 + mk.length - 5 && r.map(9) === 4 + mk.length && r.map(2) === 2 && r.map(7) === 4 + mk.length, 'absorbCites: a caret before is where it was, inside goes behind the marker, after is shifted', [r.text, r.map(v.length), r.map(10), r.map(7)]);
+  }
+  // as links to the literature notes (Obsidian's form), where there are such notes
+  {
+    const notes = { a1: '[[Source/@A One|@a1]]', b2: '[[@b2|@b2]]' }, link = k => notes[k] || null;
+    const dl = C.parse(C.formatLine + '\n# S\n<!-- island: id=s1 x=0 y=0 -->\n\nX [@a1; @b2] and [@zz9] and [see @a1, p. 2].\n');
+    const s1 = dl.sections[0];
+    C.absorbCitesAll(dl, link);
+    const cls = s1.paragraphs.filter(p => C.isCiteClaim(p)).map(p => p.claim);
+    ok(cls.join('|') === '[[Source/@A One|@a1]] [[@b2|@b2]]|[@zz9]|[see @a1, p. 2]', 'a citation becomes a claim with links to the literature notes; without a note, or with words around the keys, it stays as written', cls);
+    const dm = C.parse(C.formatLine + '\n# S\n<!-- island: id=s1 x=0 y=0 -->\n\nT\n\n<!-- claim: [@a1; @b2] | id=c5 -->\n\n<!-- notes: loose notes on the map, not part of the paper -->\n- [@b2] <!-- id=u1 pos=1,2 -->\n');
+    ok(C.linkCiteClaims(dm, link) === 2 && dm.sections[0].paragraphs.find(p => p.cid === 'c5').claim === '[[Source/@A One|@a1]] [[@b2|@b2]]' && dm.unplaced[0].text === '[[@b2|@b2]]', 'claims and notes that cite in the form [@key] are given links to their notes');
+    ok(C.linkCiteClaims(dm, link) === 0 && C.linkCiteClaims(dm, null) === 0, 'and a second pass, or no way to find the notes, changes nothing');
   }
   // used again: a claim that cites the same keys, is linked elsewhere, and has a claim here to be linked to
   const d2 = C.parse(C.formatLine + '\n# S\n<!-- island: id=s1 x=0 y=0 -->\n\n<!-- claim: Target | id=c1 -->\n\n<!-- claim: [@a1] | id=c2 -->\n\n## G\n\nG [@a1] here.\n\n<!-- claim: G claim | id=c3 -->\n');

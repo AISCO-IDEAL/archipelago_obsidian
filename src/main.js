@@ -805,6 +805,13 @@ module.exports = class ArchipelagoPlugin extends Plugin {
         const link = lit ? `[[${noExt}|${f.basename}]]` : `[[${app.metadataCache.fileToLinktext(f, doc.path)}]]`;
         return { path: f.path, name: f.basename, dir: dirOf(f.path), mtime: f.stat.mtime, insert: link };
       })),
+      /** The link that cites `key`: to its literature note ([[note|@key]], the note found by its `citationKey` or its name), or null. */
+      noteLink: key => {
+        const files = app.vault.getMarkdownFiles();
+        const f = files.find(x => { const fm = (app.metadataCache.getFileCache(x) || {}).frontmatter; return fm && fm.citationKey != null && String(fm.citationKey) === key; })
+          || files.find(x => x.basename === '@' + key);
+        return f ? `[[${app.metadataCache.fileToLinktext(f, doc.path)}|@${key}]]` : null;
+      },
       keys: async () => {
         const out = new Map(), add = (key, hint) => { if (key && !out.has(key)) out.set(key, { key, hint }); };
         for (const dir of [docFolder(doc, plugin.settings), archRoot(plugin.settings)]) {

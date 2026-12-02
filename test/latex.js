@@ -237,6 +237,9 @@ console.log('citations in the text');
   ok(sp.map(p => p.t).join('') === 'Eikonal [@gropp2020; @b2] and [see @c, p. 3] and [a@b.org] and [x](http://y.org) and [[n/@k1|@k1]].', 'the pieces are the text again');
   const r = L.toLatex(C.parse('<!-- archipelago v1 -->\n# S\n<!-- island: id=s1 x=0 y=0 -->\n\nText [@a1].\n\n```{=latex}\n\\begin{tabular}{l} x \\cite{b2, c3} \\citep[p. 2]{d4} \\end{tabular}\n```\n'), { template: '{{body}}' });
   ok([...r.cites].join() === 'a1,b2,c3,d4', 'what raw LaTeX cites goes into the bibliography as well', [...r.cites]);
+  const dd = C.parse(C.formatLine + '\n# S\n<!-- island: id=s1 x=0 y=0 -->\n\nText {{c5}} and {{c6}}.\n\n<!-- claim: [[Source/@a1|@a1]] [[@b2|@b2]] | id=c5 -->\n\n<!-- claim: [see @a1, p. 2] | id=c6 -->\n');
+  const tx = L.toLatex(dd, { template: '{{body}}' }).tex;
+  ok(tx.includes('\\cite{a1,b2}%') && tx.includes('\\cite[see][p. 2]{a1}%'), 'a claim with links to several notes is one \\cite; one with words around its key keeps them', tx);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

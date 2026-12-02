@@ -492,9 +492,11 @@
    *  has a claim in this heading to be linked to, is used again: it is linked to that claim, and its marker stands here too.
    *  `fresh`: the ids of claims made earlier in the same pass (they are not used again). Returns { text, made: [{ cid, at, end }], reused }
    *  (`at`..`end` where the marker stands in `text`). */
-  function absorbCites(d, s, gid, value, fresh) {
+  function absorbCites(d, s, gid, value, opts) {
+    const fresh = opts && opts.fresh;
     const found = citesInText(value);
     if (!found.length) return { text: value, made: [], reused: 0, map: p => p };
+    const link = preferring(d, opts && opts.link);
     const used = IDS(d), blocks = blocksById(d), routed = routedCites(d, blocks), made = [], claims = claimsOf(s, gid);
     const made0 = fresh || new Set();
     const segs = [];
@@ -513,7 +515,7 @@
         }
       }
       if (!cid) {
-        const q = newParagraph({ claim: f.text, cid: randomId('c', used) });
+        const q = newParagraph({ claim: linkedCite(f, link), cid: randomId('c', used) });
         // after the last claim or paragraph of this heading
         const of = groupOf(s);
         let k = -1;
@@ -535,13 +537,59 @@
     return { text, made, reused, map: caretMap(segs) };
   }
   /** `absorbCites` for the text of every heading of a document. Returns the number of citations that were turned into claims. */
-  function absorbCitesAll(d) {
+  function absorbCitesAll(d, link) {
     let n = 0;
     const fresh = new Set();
     for (const s of d.sections) for (const gid of headingsOf(s)) {
       if (gid && !s.paragraphs.some(p => p.id === gid)) continue;
-      const text = getText(s, gid), r = absorbCites(d, s, gid, text, fresh);
+      const text = getText(s, gid), r = absorbCites(d, s, gid, text, { fresh, link });
       if (r.made.length) { setText(s, gid, r.text); n += r.made.length; }
+    }
+    return n + linkCiteClaims(d, link);
+  }
+  /** The links of the document that cite a key, as written (`[[note|@key]]`): key -> link. A key that is cited by a link already is linked to
+   *  that note again, not to another note of the same key (a library often has copies). */
+  function existingCiteLinks(d) {
+    const r = new Map();
+    const scan = text => { for (const m of String(text || '').matchAll(/\[\[([^\]\n]+)\]\]/g)) { const k = WIKI_KEY(m[1]); if (k && !r.has(k)) r.set(k, m[0]); } };
+    for (const s of d.sections) for (const p of s.paragraphs) scan(p.claim), scan(p.text);
+    for (const u of d.unplaced) scan(u.text);
+    return r;
+  }
+  /** `link` (key -> link or null) that gives the link the document has already for a key first. */
+  function preferring(d, link) {
+    if (!link) return null;
+    const have = existingCiteLinks(d);
+    return k => have.get(k) || link(k);
+  }
+  /** What a citation says as the text of a claim: `[@a; @b]` as links to the literature notes (`[[note|@a]] [[note|@b]]`, Obsidian's own form, which
+   *  is shown as links in the claims), when `link` (key -> `[[…|@key]]` or null) finds a note for every key and the citation has no words
+   *  around its keys; else as it was written. */
+  function linkedCite(f, link) {
+    if (!link || !f.text.startsWith('[') || f.text.startsWith('[[') || hasLocator(f.text)) return f.text;
+    const links = f.keys.map(k => link(k));
+    return links.every(Boolean) ? links.join(' ') : f.text;
+  }
+  /** The claims that cite in Pandoc's form (`[@key]`) say it as links to the literature notes where there are such notes. Returns how many. */
+  function linkCiteClaims(d, link0) {
+    const link = preferring(d, link0);
+    if (!link) return 0;
+    let n = 0;
+    for (const s of d.sections) for (const p of s.paragraphs) {
+      if (!p.cid || !(isCard(p) || kind(p) === 'group') || !/\[@|\[[^\[\]]*@/.test(p.claim)) continue;
+      const parts = citesInText(p.claim);
+      if (!parts.length) continue;
+      let out = '', at = 0;
+      for (const f of parts) { out += p.claim.slice(at, f.at) + linkedCite(f, link); at = f.end; }
+      out += p.claim.slice(at);
+      if (out !== p.claim) { p.claim = out; n++; }
+    }
+    for (const u of d.unplaced) {
+      if (!u.cid || !/\[[^\[\]]*@/.test(u.text)) continue;
+      let out = '', at = 0;
+      for (const f of citesInText(u.text)) { out += u.text.slice(at, f.at) + linkedCite(f, link); at = f.end; }
+      out += u.text.slice(at);
+      if (out !== u.text) { u.text = out; n++; }
     }
     return n;
   }
@@ -1420,7 +1468,7 @@
 
   return {
     uid, trimmed, oneLine, eq, newParagraph, newSection, newIdea, newDoc,
-    absorbCites, absorbCitesAll, citesInText, hasLocator, tosOf, noteTargets, MARK_RE, markerOf, isV2, blocksById, markersIn, splitMarkers, claimsOf, placeBlocks, lostCites, setCiteKeys, citeKeys, stripCites, isPureCite, isCiteClaim, routedCites, removeMarkers, absorbBlocks, migrate, formatLine,
+    absorbCites, absorbCitesAll, linkCiteClaims, citesInText, hasLocator, tosOf, noteTargets, MARK_RE, markerOf, isV2, blocksById, markersIn, splitMarkers, claimsOf, placeBlocks, lostCites, setCiteKeys, citeKeys, stripCites, isPureCite, isCiteClaim, routedCites, removeMarkers, absorbBlocks, migrate, formatLine,
     kind, isBlock, isMarker, isCard, isText, textSlot, textIndexes, getText, setText, normalizeText, chunks, groupName, setGroupName, figure, tableRows, equation,
     groupOf, groupAt, endOfGroup, normalizeGroups, numbering, plan, inactiveIds, endGroup, endMarker, level, withLevel, openAt, pathOf, subtreeEnd, shiftLevels, depthBelow, MAX_LEVEL,
     parse, serialize, repair, check, assignIDs, isDocument, isFormatLine,

@@ -772,11 +772,15 @@ async function create(t, local, ev) {
   }
 }
 
+/** The link that cites `key` (to its literature note), or null: a citation is a claim that says it with such a link, so that it is
+ *  shown as a link in Obsidian's own style. */
+const citeLink = key => (host.suggest && host.suggest.noteLink ? host.suggest.noteLink(key) : null);
+
 /** Every citation in the text of the document becomes a claim with a marker (new ones are, as they are typed). */
 function convertCitations() {
   let n = 0;
-  act(() => { n = C.absorbCitesAll(S.doc); });
-  setStatus(n ? `${n} citation${n > 1 ? 's' : ''} in the text became claims` : 'There are no citations in the text to turn into claims');
+  act(() => { n = C.absorbCitesAll(S.doc, citeLink); });
+  setStatus(n ? `${n} citation${n > 1 ? 's' : ''} in the text or in claims turned into claims with links to their literature notes` : 'Nothing to turn into claims or links');
 }
 
 function deleteOne(id) { S.selection = new Set([id]); deleteSelection(); }
@@ -2148,7 +2152,7 @@ function richNodes(text, base) {
     if (p.pcite) return [mark(h('span', { class: 'r-pcite', title: 'Citation: ' + p.pcite.join(', ') }, p.label))];
     if (p.link) {
       // a link to a note, a literature note (a citation) or a web page; Ctrl+click opens it (in Prose a plain click does)
-      return [mark(h('span', { class: 'r-link' + (p.cite ? ' r-cite' : ''), title: p.link + ' (Ctrl+click to open)', data: { link: p.link, url: p.url ? '1' : '' } }, p.cite ? '@' + p.cite : p.label))];
+      return [mark(h('span', { class: 'r-link' + (p.cite ? ' r-cite' : ''), title: (p.link.startsWith('#') ? 'Jump to ' + p.link.replace(/^#+/, '') : p.link) + ' (Ctrl+click to open)', data: { link: p.link, url: p.url ? '1' : '' } }, p.cite ? '@' + p.cite : p.label))];
     }
     const cls = [p.b && 'r-b', p.i && 'r-i', p.s && 'r-s', p.c && 'r-c', p.code && 'r-code', p.bg && 'r-hl'].filter(Boolean).join(' ');
     if (!cls && !p.color) return [base === undefined ? D.createTextNode(p.t) : mark(h('span', {}, p.t))];
@@ -2344,7 +2348,35 @@ function linkAtOffset(text, off) {
   }
   return null;
 }
-const openLink = l => { if (host.openLink) host.openLink(l.link, !!l.url); };
+/** The id of the section or subsection that a link `#Heading` names, or null. */
+function headingNamed(link) {
+  const want = link.replace(/^#+/, '').trim().toLowerCase();
+  if (!want) return null;
+  for (const s of S.doc.sections) {
+    if (C.trimmed(s.title).toLowerCase() === want) return s.id;
+    for (const p of s.paragraphs) if (C.kind(p) === 'group' && C.groupName(p).toLowerCase() === want) return p.id;
+  }
+  return null;
+}
+/** Show a section or subsection in Prose, lit up for a moment. */
+function flashHeading(id) {
+  const el = shadow.querySelector(`.sechead[data-id="${id}"], .ghead[data-id="${id}"]`);
+  if (!el) return;
+  el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  el.classList.add('flash');
+  setTimeout(() => el.classList.remove('flash'), 1800);
+}
+/** A link to a heading of this document (`[[#Heading|text]]`) jumps there in Prose; true when it did. */
+function jumpToHeading(link) {
+  const id = headingNamed(link);
+  if (!id) return false;
+  if (S.level === 'prose') flashHeading(id); else { S.jump = id; setLevelInternal('prose'); }
+  return true;
+}
+const openLink = l => {
+  if (!l.url && String(l.link).startsWith('#') && jumpToHeading(l.link)) return;
+  if (host.openLink) host.openLink(l.link, !!l.url);
+};
 
 /** Replace a range of a textarea in a way its own undo history understands. */
 function replaceRange(ta, start, end, text) {
@@ -2483,7 +2515,7 @@ function textEditor(sid, gid, ids) {
         const r = C.absorbBlocks(S.doc, q, gid, v);
         if (r.made.length) { v = r.text; absorbed = r; caret = r.map(caret); autoLayout(); }
         // a citation written here ([@key], [[note|@key]]) becomes a claim with a marker, to be linked to other places too
-        const c = C.absorbCites(S.doc, q, gid, v);
+        const c = C.absorbCites(S.doc, q, gid, v, { link: citeLink });
         if (c.made.length) { v = c.text; absorbed = c; caret = c.map(caret); }
       }
       C.setText(q, gid, v);
@@ -2937,6 +2969,7 @@ function renderProse(main) {
     const el = sc.querySelector(`.sechead[data-id="${S.lastSection}"]`);
     if (el) el.scrollIntoView({ block: 'start' });
   }
+  if (S.jump) { const id = S.jump; S.jump = null; flashHeading(id); }
   // from the LaTeX view: the paragraph a line came from, lit up for a moment
   if (typeof S.tex.scrollTo === 'string') {
     const id = S.tex.scrollTo, el = sc.querySelector(`.prow[data-id="${id}"], .prow[data-ids~="${id}"]`);
@@ -3128,7 +3161,7 @@ const exportOpts = () => {
 
 function takeOver(theirs, base) {
   let res = { changed: 0, report: [] };
-  act(() => { res = FromLatex.importTex(S.doc, { ...exportOpts(), theirs, base }); C.normalizeText(S.doc); });
+  act(() => { res = FromLatex.importTex(S.doc, { ...exportOpts(), theirs, base, citeLink }); C.normalizeText(S.doc); });
   S.tex.report = res.report.length ? res.report : null;
   return res;
 }

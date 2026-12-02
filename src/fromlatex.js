@@ -486,7 +486,7 @@
     }
     for (const s of d.sections) { if (drop.size) s.paragraphs = s.paragraphs.filter(p => !drop.has(p)); C.normalizeGroups(s); }
     // a citation that is new in the .tex (a \cite without the comment line of a claim) becomes a claim with a marker, like one typed in Prose
-    const newCites = v2 ? C.absorbCitesAll(d) : 0;
+    const newCites = v2 ? C.absorbCitesAll(d, opts.citeLink) : 0;
     if (newCites) { changed += newCites; note('applied', '', `${newCites} citation${newCites > 1 ? 's' : ''} from the .tex became claims`); }
     // a block that was moved to another text, or removed from one, in the .tex: its links follow its markers
     if (v2 && C.placeBlocks(d, true)) { C.placeBlocks(d); note('applied', '', 'Figures, tables, equations or citations were moved or removed in the .tex: their links on the Map follow'); }
