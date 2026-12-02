@@ -748,7 +748,7 @@ function openSource(id) {
   const close = () => { if (!back.isConnected) return; back.remove(); change(() => { const p = paragraph(id); if (p) p.src = C.trimmed(p.src || ''); }); requestRender(); };
   ta.addEventListener('input', () => change(() => { const p = paragraph(id); if (p) p.src = ta.value; }));
   ta.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } });
-  back.addEventListener('pointerdown', e => { if (e.target === back) close(); });
+  back.addEventListener('click', e => { e.stopPropagation(); if (e.target === back) close(); });
   back.append(h('div', { class: 'srcbox' },
     h('div', { class: 'header' }, 'Source (not in the paper)'), ta,
     h('div', { class: 'srcbtns' },
@@ -1603,7 +1603,7 @@ function buildMap(main) {
   mapEl.addEventListener('drop', e => {
     e.preventDefault();
     const w = toWorld(local(e));
-    const files = [...e.dataTransfer.files].filter(f => ['png', 'jpg', 'jpeg', 'gif', 'tiff', 'tif', 'svg', 'webp', 'bmp'].includes(ext(f.name)));
+    const files = [...e.dataTransfer.files].filter(f => FIGURE_EXT.includes(ext(f.name)));
     if (files.length) host.importImages(files).then(rs => rs.forEach((r, k) => addFigureRef(r, { x: w.x + k * 30, y: w.y + k * 30 }, (files[k] && (filePath(files[k]) || files[k].name)) || '')))
       .catch(() => setStatus('Could not add the image'));
   });
@@ -1951,12 +1951,30 @@ function cardMenu(id) {
 
 const missing = path => h('div', { class: 'missing' }, path);
 
+/** The first page of a PDF figure as a canvas (pdf.js draws it); `done` when it is there. */
+function pdfFigure(url, done) {
+  const c = D.createElement('canvas');
+  (async () => {
+    const pdfjs = await host.latex.pdfjs();
+    const pdf = await pdfjs.getDocument({ data: new Uint8Array(await (await win().fetch(url)).arrayBuffer()) }).promise;
+    const page = await pdf.getPage(1), dpr = Math.min(win().devicePixelRatio || 1, 3);
+    const vp0 = page.getViewport({ scale: 1 }), vp = page.getViewport({ scale: Math.min(3, 700 / vp0.width) * dpr });
+    c.width = Math.floor(vp.width); c.height = Math.floor(vp.height);
+    await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+    if (typeof pdf.destroy === 'function') pdf.destroy();
+    if (!destroyed) done();
+  })().catch(() => { c.replaceWith(missing('PDF')); done(); });
+  return c;
+}
+const isPdf = f => /\.pdf(?:[?#].*)?$/i.test(f.path);
+
 /** Thumbnail of a figure, table or equation block. */
 function blockThumb(p) {
   const k = C.kind(p), el = h('div', { class: 'thumb' });
   if (k === 'figure') {
     const f = C.figure(p), url = f && imageURL(f.path);
-    if (url) {
+    if (url && isPdf(f)) el.append(pdfFigure(url, () => layoutMap()));
+    else if (url) {
       const img = h('img', { src: url, draggable: 'false', alt: '' });
       img.addEventListener('load', () => layoutMap());
       img.addEventListener('error', () => { img.replaceWith(missing(f.path)); layoutMap(); });
@@ -2834,7 +2852,8 @@ function richClaim(ta, cls) {
   return h('div', { class: 'cwrap' }, ta, view);   // the field first: a query for the field by its class finds it, not the view
 }
 
-const IMAGE_TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/svg+xml': 'svg', 'image/bmp': 'bmp', 'image/tiff': 'tiff' };
+const FIGURE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'tiff', 'tif', 'svg', 'webp', 'bmp', 'pdf'];
+const IMAGE_TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/svg+xml': 'svg', 'image/bmp': 'bmp', 'image/tiff': 'tiff', 'application/pdf': 'pdf' };
 
 /** The image files on the clipboard (a screenshot, an image copied from a browser or an editor), named the way Obsidian names a
  *  pasted image when they have no name of their own. */
@@ -3079,7 +3098,8 @@ function proseBlock(p, kind, sid) {
   if (kind === 'figure') {
     const f = C.figure(p), url = f && imageURL(f.path);
     shown = h('div', { class: 'pfig' });
-    if (url) {
+    if (url && isPdf(f)) shown.append(pdfFigure(url, () => {}));
+    else if (url) {
       const img = h('img', { src: url, alt: '' });
       img.addEventListener('error', () => img.replaceWith(missing('Missing image ' + f.path)));
       shown.append(img);
@@ -3766,6 +3786,16 @@ rootEl.addEventListener('paste', e => {
   if (isTextTarget(e.target) && e.clipboardData.getData('text/plain')) return;
   e.preventDefault(); e.stopPropagation();
   pasteImages(files, urlHint(e));
+});
+// Image, SVG and PDF files dropped into Prose become figures the way a pasted image does (on the Map: see there).
+rootEl.addEventListener('dragover', e => { if (S.level === 'prose' && [...(e.dataTransfer?.types || [])].includes('Files')) e.preventDefault(); });
+rootEl.addEventListener('drop', e => {
+  if (S.level !== 'prose' || S.conflict) return;
+  const files = [...e.dataTransfer.files].filter(f => FIGURE_EXT.includes(ext(f.name)));
+  if (!files.length) return;
+  e.preventDefault(); e.stopPropagation();
+  files.forEach(f => { f.srcHint = filePath(f) || f.name; });
+  pasteImages(files);
 });
 // Ctrl+C with one table card selected on the Map copies it as a Markdown table (Ctrl+V pastes it again, here or in a note).
 rootEl.addEventListener('copy', e => {

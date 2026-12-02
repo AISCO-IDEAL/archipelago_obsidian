@@ -13,7 +13,7 @@ const {
 const VIEW_TYPE = 'archipelago-view';
 const EXT = 'apg';           // legacy documents, which sync tools treat as binary
 const DOC_EXT = 'md';        // what new documents are
-const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp', 'avif'];
+const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp', 'avif', 'pdf'];
 const DEFAULTS = { autosaveSeconds: 2, archipelagoFolder: 'Archipelago' };
 const OLD_DEFAULT_FOLDER = '99_attachments_c_docs/archipelago';   // the default before 0.3
 /** The id of the Overleaf token in Obsidian's secret storage (the system's keychain), where Obsidian has one (1.11.4). */

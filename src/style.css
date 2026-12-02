@@ -402,3 +402,5 @@ button { cursor: default; box-shadow: none; }
 .srcbox .header { font-size: 11px; font-weight: 600; color: var(--tertiary); margin-bottom: 6px; }
 .srcbox .srcta { width: 100%; box-sizing: border-box; resize: vertical; user-select: text; }
 .srcbox .srcbtns { display: flex; justify-content: flex-end; gap: 6px; margin-top: 8px; }
+.thumb canvas { display: block; width: 100%; height: auto; border-radius: 6px; }
+.pfig canvas { max-width: 100%; max-height: 300px; width: auto; height: auto; }
