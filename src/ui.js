@@ -57,6 +57,8 @@ const ICONS = {
   figure: 'M1.5 3h13v10h-13zM1.5 11l3.5-3.5 3 3 2-2 4.5 4M10.5 6.2a.8.8 0 1 0 .01 0',
   table: 'M1.5 3h13v10h-13zM1.5 6.3h13M1.5 9.7h13M6 3v10M10.5 3v10',
   subsection: 'M1.5 2.5h13v11h-13zM4 6h8v6H4zM6 8.5h4',
+  equation: 'M12 3H4l4.5 5L4 13h8',
+  block: 'M1.5 2.5h13v11h-13zM4 5.5h4M4 8h3M4 10.5h4M10 5.5l2.5 5M12.5 5.5l-2.5 5',
   fit: 'M2 6V2h4M14 10v4h-4M2 2l4.5 4.5M14 14l-4.5-4.5',
 };
 const findLast = (a, f) => { for (let i = a.length - 1; i >= 0; i--) if (f(a[i])) return a[i]; return undefined; };
@@ -110,7 +112,7 @@ function change(f) {
   if (depth > 0) return f();
   const old = JSON.stringify(S.doc);
   depth++;
-  try { f(); } finally { depth--; }
+  try { f(); if (C.isV2(S.doc)) C.placeBlocks(S.doc); } finally { depth--; }   // a link on the Map has its marker in the text (core.js)
   if (old === JSON.stringify(S.doc)) return;
   const now = Date.now();
   if (breakUndo || now - lastChange > 1000 || !undoStack.length) {
@@ -188,6 +190,9 @@ function adopt(text) {
   C.repair(d);
   C.dropDangling(d);
   C.normalizeText(d);   // one text per heading (see core.js)
+  // A document of format v1 placed its blocks by their place in the file: they get markers where they were (see core.js).
+  const migrated = C.migrate(d);
+  if (migrated) S.migrated = migrated; else C.placeBlocks(d);
   for (const s of d.sections) {
     if (s.sid && secIds.has(s.sid)) s.id = secIds.get(s.sid);
     for (const p of s.paragraphs) if (p.cid && paraIds.has(p.cid)) p.id = paraIds.get(p.cid);
@@ -215,6 +220,13 @@ async function load() {
   knownDisk = text;
   undoStack = []; redoStack = [];
   adopt(text);
+  if (S.migrated) {
+    const { twice, moved } = S.migrated, ids = a => a.slice(0, 6).join(', ') + (a.length > 6 ? ', …' : '');
+    setStatus('Figures, tables and equations now stand in the text as {{id}} markers: move them in Prose'
+      + (moved.length ? `; now in the text of the claim they are linked to: ${ids(moved)}` : '')
+      + (twice.length ? `; linked to several claims, so in the paper once per claim: ${ids(twice)}` : ''));
+    S.migrated = null;
+  }
   S.needsFit = true;
   render();
   settleFit();
@@ -736,8 +748,15 @@ function setEquation(id, v) {
   change(() => { const p = paragraph(id); if (p) p.text = '$$ ' + C.oneLine(v) + ' $$'; });
 }
 
-/** Create a palette object at a map-local point. */
-async function create(t, local) {
+/** What a new block holds: an image, an equation or a table (menu items, for a block at world point `w`). */
+const blockItems = w => [
+  { label: 'Image…', action: async () => { try { const r = await host.pickImage(); if (r) addFigureRef(r, w); } catch { setStatus('Could not add the image'); } } },
+  { label: 'Equation', action: () => addEquation(w) },
+  { label: 'Table', action: () => addBlock('', '|   |   |\n|---|---|\n|   |   |\n|   |   |', w) },
+];
+
+/** Create a palette object at a map-local point (`ev`: the pointer event, where a menu opens). */
+async function create(t, local, ev) {
   const w = toWorld(local);
   if (t === 'section') addSection(w);
   else if (t === 'subsection') {
@@ -746,12 +765,10 @@ async function create(t, local) {
   } else if (t === 'claim') {
     const s = findLast(S.doc.sections, q => contains(islandRect(q), w));
     if (s) addClaim(s.id, w.y); else addIdea(w);
-  } else if (t === 'table') addBlock('', '|   |   |\n|---|---|\n|   |   |\n|   |   |', w);
-  else if (t === 'figure') {
-    try {
-      const r = await host.pickImage();
-      if (r) addFigureRef(r, w);
-    } catch { setStatus('Could not add the image'); }
+  } else if (t === 'block') {
+    // a block is on the Map only until it is linked to a claim: then its marker stands in that claim's text
+    const r = mapEl.getBoundingClientRect();
+    showMenu(ev ? ev.clientX : r.left + local.x, ev ? ev.clientY : r.top + local.y, [{ header: 'New block' }, ...blockItems(w)]);
   }
 }
 
@@ -960,6 +977,7 @@ function deleteSelection() {
 /** Remove `needs` and note links that point at ids that are gone. */
 function dropRefs(list) {
   const gone = new Set(list.filter(Boolean));
+  C.removeMarkers(S.doc, gone);
   for (const s of S.doc.sections) for (const p of s.paragraphs) {
     if (p.needs.some(n => gone.has(n))) p.needs = p.needs.filter(n => !gone.has(n));
   }
@@ -1409,9 +1427,9 @@ function mini(kind) {
 
 function buildStrip() {
   stripEl = h('div', { class: 'strip' });
-  for (const t of ['section', 'subsection', 'claim', 'figure', 'table']) {
-    const name = t[0].toUpperCase() + t.slice(1);
-    const b = h('div', { class: 'tpl', title: t === 'figure' || t === 'table' ? `${name}: drag onto the map, or click to add at the center` : `${name}: drag onto the map` }, icon(ICONS[t]));
+  for (const t of ['section', 'subsection', 'claim', 'block']) {
+    const name = t === 'block' ? 'Block (image, equation or table)' : t[0].toUpperCase() + t.slice(1);
+    const b = h('div', { class: 'tpl', title: t === 'block' ? `${name}: drag onto the map, or click to add at the center` : `${name}: drag onto the map` }, icon(ICONS[t]));
     drag(b, {
       threshold: 4,
       move: ev => { S.templateDrag = { kind: t, x: ev.clientX, y: ev.clientY }; layoutMap(); },
@@ -1419,10 +1437,10 @@ function buildStrip() {
         S.templateDrag = null;
         const p = local(ev), sr = stripEl.getBoundingClientRect();
         const overStrip = ev.clientX >= sr.left && ev.clientX <= sr.right && ev.clientY >= sr.top && ev.clientY <= sr.bottom;
-        if (!overStrip && p.x >= 0 && p.y >= 0 && p.x <= S.viewport.w && p.y <= S.viewport.h) create(t, p);
+        if (!overStrip && p.x >= 0 && p.y >= 0 && p.x <= S.viewport.w && p.y <= S.viewport.h) create(t, p, ev);
         layoutMap();
       },
-      click: () => { if (t === 'figure' || t === 'table') create(t, { x: S.viewport.w / 2, y: S.viewport.h / 2 }); },
+      click: ev => { if (t === 'block') create(t, { x: S.viewport.w / 2, y: S.viewport.h / 2 }, ev); },
     });
     stripEl.append(b);
   }
@@ -1512,7 +1530,7 @@ function buildMap(main) {
     showMenu(e.clientX, e.clientY, [
       { label: 'New Section Here', action: () => addSection(w) },
       { label: 'New Idea Here', action: () => addIdea(w) },
-      { label: 'New Equation Here', action: () => addEquation(w) },
+      { label: 'New Block Here', submenu: blockItems(w) },
     ]);
   });
 
@@ -1585,6 +1603,12 @@ function renderMap(main) {
     for (const p of s.paragraphs) if (!C.isMarker(p) && !C.isText(p)) cards.push(cardEl(p.id, p.claim, C.isBlock(p) ? BLOCK_HUE : hue(i), p));
   });
   for (const it of S.doc.unplaced) cards.push(cardEl(it.id, it.text, IDEA_HUE, null));
+  // a block whose marker stands in no text is on the Map only (it is in the paper once it is linked to a claim)
+  const placed = new Set(S.doc.sections.flatMap(s => s.paragraphs.filter(C.isText).flatMap(p => C.markersIn(p.text))));
+  for (const el of cards) {
+    const p = el.classList.contains('block') ? paragraph(el.dataset.id) : null;
+    if (p && !placed.has(p.cid)) { el.classList.add('loose'); el.title = 'Not in the paper: link it to a claim to place it in that claim\'s text'; }
+  }
   worldB.replaceChildren(...cards);
 }
 
@@ -2316,7 +2340,7 @@ function textEditor(sid, gid, ids) {
     if (l) openLink(l);
   });
   const ph = ta.placeholder;
-  const paint = () => view.replaceChildren(...(ta.value ? richNodes(ta.value) : [h('span', { class: 'ph' }, ph)]));
+  const paint = () => view.replaceChildren(...(ta.value ? markedNodes(ta.value) : [h('span', { class: 'ph' }, ph)]));
   paint();
   styleable(ta);
   const sync = () => {
@@ -2328,11 +2352,47 @@ function textEditor(sid, gid, ids) {
       ta.setSelectionRange(a, e);
     }
     drafts.set(key, ta.value);
-    change(() => { const q = section(sid); if (q) C.setText(q, gid, bulletsMarkdown(ta.value)); });
+    let absorbed = null;
+    change(() => {
+      const q = section(sid);
+      if (!q) return;
+      let v = bulletsMarkdown(ta.value);
+      // `$$ … $$`, an image or a table written here becomes a block with a claim of its own, linked to it; its marker stays
+      if (C.isV2(S.doc)) {
+        const r = C.absorbBlocks(S.doc, q, gid, v);
+        if (r.made.length) { v = r.text; absorbed = r; autoLayout(); }
+      }
+      C.setText(q, gid, v);
+      // a marker typed, pasted or deleted here: the links of its block follow (see core.js)
+      if (C.isV2(S.doc)) C.placeBlocks(S.doc, new Set([q.id + '|' + (gid || '')]));
+    });
+    if (absorbed) {
+      const end = absorbed.made[absorbed.made.length - 1].end;
+      ta.value = bulletsDisplay(absorbed.text);
+      ta.setSelectionRange(end, end);
+      drafts.set(key, ta.value);
+      breakUndo = true;
+      requestRender();   // the new claims in the margin, the block below the text
+    }
     paint();
     autosize(ta);
   };
   ta.addEventListener('input', sync);
+  // A marker is one thing: Backspace and Delete remove it whole, the arrow keys step over it, nothing is typed into it.
+  ta.addEventListener('keydown', e => {
+    if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey || ta.selectionStart !== ta.selectionEnd) return;
+    const pos = ta.selectionStart, ms = markerRanges(ta.value);
+    const before = ms.find(r => pos > r.a && pos <= r.b), after = ms.find(r => pos >= r.a && pos < r.b);
+    if (e.key === 'Backspace' && before) { e.preventDefault(); replaceRange(ta, before.a, before.b, ''); sync(); }
+    else if (e.key === 'Delete' && after) { e.preventDefault(); replaceRange(ta, after.a, after.b, ''); sync(); }
+    else if (e.key === 'ArrowLeft' && !e.shiftKey && before) { e.preventDefault(); ta.setSelectionRange(before.a, before.a); }
+    else if (e.key === 'ArrowRight' && !e.shiftKey && after) { e.preventDefault(); ta.setSelectionRange(after.b, after.b); }
+  });
+  ta.addEventListener('beforeinput', e => {
+    if (!String(e.inputType).startsWith('insert')) return;
+    const a = ta.selectionStart, b = ta.selectionEnd, inside = x => markerRanges(ta.value).some(r => x > r.a && x < r.b);
+    if (inside(a) || inside(b)) e.preventDefault();
+  });
   ta.addEventListener('keydown', e => {
     if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key !== 'Enter' && e.key !== 'Tab') return;
@@ -2361,6 +2421,26 @@ function textEditor(sid, gid, ids) {
     }
   });
   return h('div', { class: 'pwrap' }, view, ta);
+}
+
+/** Where the markers of blocks stand in a text: [{ a, b, cid }]. */
+function markerRanges(text) {
+  const blocks = C.blocksById(S.doc), r = [];
+  for (const m of text.matchAll(C.MARK_RE)) if (blocks.has(m[1])) r.push({ a: m.index, b: m.index + m[0].length, cid: m[1] });
+  return r;
+}
+
+/** A text as DOM (richNodes), with a chip for the marker of each block: what it is and a few words of it. */
+function markedNodes(text) {
+  const blocks = C.blocksById(S.doc);
+  return C.splitMarkers(text, blocks).flatMap(x => (typeof x === 'string' ? (x ? richNodes(x) : []) : [blockChip(blocks.get(x.cid).p)]));
+}
+function blockChip(p) {
+  const k = C.kind(p), f = C.figure(p);
+  const label = k === 'figure' ? C.trimmed(f.caption) || f.path : k === 'table' ? 'Table' + (C.trimmed(p.claim) ? ': ' + C.trimmed(p.claim) : '') : C.equation(p);
+  const short = [...label].length > 36 ? [...label].slice(0, 36).join('') + '…' : label;
+  const off = C.plan(S.doc).hidden.has(p.id);
+  return h('span', { class: 'pchip' + (off ? ' off' : ''), title: (off ? 'Switched off: not in the paper. ' : '') + label + ' (' + p.cid + ')' }, icon(ICONS[k], 11), short);
 }
 
 /** A claim field of Prose, shown with its styles and links until it is focused, as the paragraphs are: the text field lies
@@ -2404,20 +2484,22 @@ async function pasteImages(files) {
     rs.forEach((r, k) => addFigureRef(r, { x: c.x + k * 30, y: c.y + k * 30 }));
     return;
   }
-  const row = shadow.activeElement && shadow.activeElement.closest ? shadow.activeElement.closest('.prow') : null;
+  const md = rs.map(r => `![${r.name}](${r.rel})`);
+  // into the text field that has the caret: there the image becomes a block with a claim, and its marker stands at the caret
+  const ta = shadow.activeElement;
+  if (ta && ta.classList && ta.classList.contains('pedit')) {
+    replaceRange(ta, ta.selectionStart, ta.selectionEnd, md.join(' '));
+    if (ta.isConnected && ta.value.includes('![')) ta.dispatchEvent(new (win().Event)('input'));
+    return;
+  }
+  const row = ta && ta.closest ? ta.closest('.prow') : null;
   const s = (row && section(row.dataset.sec)) || section(S.lastSection) || S.doc.sections[S.doc.sections.length - 1];
   if (!s) { setStatus('Add a section first'); return; }
+  // else at the end of the text of the section
   act(() => {
-    let after = row && row.dataset.sec === s.id ? row.dataset.id : null;
-    const r0 = islandRect(s);
-    for (const r of rs) {
-      const p = C.newParagraph({ claim: `What ${r.name} shows`, text: `![${r.name}](${r.rel})`, pos: { x: r0.x + r0.w + 60, y: r0.y }, autoPlace: true });
-      const k = after ? s.paragraphs.findIndex(q => q.id === after) : -1;
-      if (k < 0 || k + 1 >= s.paragraphs.length) insert(p, s.id, { kind: 'end' });
-      else insert(p, s.id, { kind: 'before', id: s.paragraphs[k + 1].id, group: C.groupOf(s)[k] });
-      after = p.id;
-    }
-    C.assignIDs(S.doc);
+    const v = C.getText(s, ''), r = C.absorbBlocks(S.doc, s, '', (C.trimmed(v) ? v + '\n\n' : '') + md.join('\n\n'));
+    C.setText(s, '', r.text);
+    autoLayout();
     S.lastSection = s.id;
   });
 }
@@ -2514,8 +2596,12 @@ function renderProse(main) {
         notes.push(claimRow(q, { sid: qs.id, hu: hue(S.doc.sections.indexOf(qs)), rail: false, depth: 0, from: qs.title }));
       }
     });
+    // the blocks that stand in the text, below it, to be looked at and edited (where they stand is the chip in the text)
+    const blocks = C.blocksById(S.doc);
+    const shown = [...new Set(C.markersIn(C.getText(s, gid), blocks))].map(cid => blocks.get(cid).p).filter(b => !pl.hidden.has(b.id));
     return h('div', { class: 'prow rgrow' + (rail ? ' rail' : ''), data: { ids: ids.join(' '), sec: sid }, style: { '--hue': hu, '--depth': depth } },
-      h('div', { class: 'hl' }), h('div', { class: 'mcol' }, ...notes), h('div', { class: 'pblock' }, textEditor(sid, gid, ids)));
+      h('div', { class: 'hl' }), h('div', { class: 'mcol' }, ...notes),
+      h('div', { class: 'pblock' }, textEditor(sid, gid, ids), ...shown.map(b => proseBlock(b, C.kind(b), sid))));
   };
 
   const inner = h('div', { class: 'inner' });
@@ -2562,6 +2648,7 @@ function renderProse(main) {
         return;
       }
       if (kind === 'prose') return;   // claims and text are in the row of their heading
+      if (C.isBlock(p)) return;        // a block is where its markers are in the text (and below that text)
       inner.append(claimRow(p, { sid, hu, rail: !!of[k], depth }));
     });
     if (!secOff) inner.append(h('div', { class: 'padd', data: { sec: sid } }, h('button', { title: 'Add a claim with its paragraph to this section', onclick: () => addProseClaim(sid, null) }, '+ Add claim')));

@@ -56,11 +56,14 @@
     const t = trimmed(p.text);
     if (isGroupHeading(t)) return 'group';
     if (isEndMarker(t)) return 'groupEnd';
-    if (t.startsWith('![')) return 'figure';
-    if (t.startsWith('$$')) return 'equation';
-    if (t.startsWith('|')) return 'table';
+    // only a whole block is one: what is being typed (`$$ x`, `![a](`, a table without its rule yet) is text until it is complete
+    if (t.startsWith('![') && figure(p)) return 'figure';
+    if (t.length >= 4 && t.startsWith('$$') && t.endsWith('$$')) return 'equation';
+    if (t.startsWith('|') && t.split('\n').some(isRuleLine)) return 'table';
     return 'prose';
   }
+  /** The rule line of a Markdown table: `|---|:--:|`. */
+  const isRuleLine = l => /^\|(?:[ \t]*:?-+:?[ \t]*\|)+$/.test(trimmed(l));
   const isBlock = p => ['figure', 'table', 'equation'].includes(kind(p));
   const isMarker = p => { const k = kind(p); return k === 'group' || k === 'groupEnd'; };
   /** A paragraph of the text of a heading: prose that belongs to no claim. The text of a section or subsection is one field in
@@ -151,6 +154,200 @@
       if (out.length !== s.paragraphs.length || out.some((p, i) => p !== s.paragraphs[i])) { s.paragraphs = out; changed = true; }
     }
     return changed;
+  }
+
+  // ---- blocks placed in the text (format v2) ----
+  // A figure, table or equation is a block of its own on the Map. It is in the paper where a marker `{{c12}}` (its id) stands in
+  // the text of a heading, and a marker stands there for every link between the block and a claim of that heading (a claim's
+  // `needs`, either way): the link says to which text the block belongs, the marker where in it. A block without a link is on
+  // the Map only. A document of format v1 placed its blocks by their place in the file; it is brought to v2 by `migrate`.
+
+  const MARK_RE = /\{\{([A-Za-z0-9_-]+)\}\}/g;
+  const markerOf = cid => '{{' + cid + '}}';
+  /** Whether a document places its blocks by markers (format v2 or later). A new document is. */
+  const isV2 = d => (d.formatLine ? /archipelago v(?:[2-9]|\d{2,})\b/.test(d.formatLine) : !d.sections.length);
+  /** The blocks of a document by id: cid -> { p, s }. */
+  function blocksById(d) {
+    const r = new Map();
+    for (const s of d.sections) for (const p of s.paragraphs) if (isBlock(p) && p.cid && !r.has(p.cid)) r.set(p.cid, { p, s });
+    return r;
+  }
+  /** The ids of the blocks a text has markers of, in order, once per marker (`blocks`: from blocksById; without it every marker). */
+  function markersIn(text, blocks) {
+    const r = [];
+    for (const m of String(text || '').matchAll(MARK_RE)) if (!blocks || blocks.has(m[1])) r.push(m[1]);
+    return r;
+  }
+  /** A text in pieces: strings, and { cid } for each marker of a block of `blocks`. */
+  function splitMarkers(text, blocks) {
+    const out = [];
+    let at = 0;
+    for (const m of String(text || '').matchAll(MARK_RE)) {
+      if (blocks && !blocks.has(m[1])) continue;
+      out.push(text.slice(at, m.index), { cid: m[1] });
+      at = m.index + m[0].length;
+    }
+    out.push(String(text || '').slice(at));
+    return out;
+  }
+  const linked = (q, b) => q.needs.includes(b.cid) || (!!q.cid && b.needs.includes(q.cid));
+  /** The claims of heading `gid` ('' = the section) that a block can be linked to: its cards, and the heading itself when it is
+   *  the claim a subsection was expanded from. In the order of the document. */
+  function claimsOf(s, gid) {
+    const of = groupOf(s), r = [];
+    s.paragraphs.forEach((p, k) => {
+      if ((of[k] || '') !== (gid || '')) return;
+      if (isCard(p) || (kind(p) === 'group' && p.id === gid && p.cid)) r.push(p);
+    });
+    return r;
+  }
+  /** The headings of a section: '' (the section itself), then the ids of its subsection headings. */
+  const headingsOf = s => ['', ...s.paragraphs.filter(p => kind(p) === 'group').map(p => p.id)];
+  const IDS = d => new Set([...d.sections.map(s => s.sid), ...d.sections.flatMap(s => s.paragraphs.map(p => p.cid)), ...d.unplaced.map(u => u.cid)]);
+
+  /** A new claim for block `b` in heading `gid` of `s`, after the heading's last claim (else after its text). */
+  function newClaimFor(d, s, gid, b) {
+    const of = groupOf(s);
+    let at = -1;
+    s.paragraphs.forEach((p, k) => { if ((of[k] || '') === (gid || '') && (isCard(p) || isText(p))) at = k; });
+    if (at < 0) at = textSlot(s, gid) - 1;
+    const f = figure(b), kd = kind(b);
+    const text = kd === 'figure' ? (trimmed(f.caption) || 'Figure') : kd === 'table' ? (trimmed(b.claim) || 'Table') : 'Equation';
+    const q = newParagraph({ claim: text, cid: randomId('c', IDS(d)) });
+    s.paragraphs.splice(at + 1, 0, q);
+    return q;
+  }
+
+  /** Make markers and links agree, heading by heading. `textFirst`: the headings (`<section id>|<heading id or ''>`) whose text
+   *  decides, or true for all: a marker without a link gets one (to the first claim of the heading that has none with that block,
+   *  else to a new claim), a link without a marker is removed. Everywhere else the links decide: a marker is added at the end of
+   *  the text for a link that has none, a marker without a link is removed. A block linked for the first time that was waiting
+   *  for its first link (autoPlace) is kept in that section. Returns whether something changed. */
+  function placeBlocks(d, textFirst) {
+    const blocks = blocksById(d);
+    if (!blocks.size) return false;
+    let changed = false;
+    for (const s of d.sections) {
+      for (const gid of headingsOf(s)) {
+        if (gid && !s.paragraphs.some(p => p.id === gid)) continue;
+        const text = getText(s, gid), have = new Map(), claims = claimsOf(s, gid);
+        for (const cid of markersIn(text, blocks)) have.set(cid, (have.get(cid) || 0) + 1);
+        const fromText = textFirst === true || (textFirst && textFirst.has(s.id + '|' + (gid || '')));
+        let next = text;
+        for (const [cid, { p: b }] of blocks) {
+          const h = have.get(cid) || 0, ls = claims.filter(q => q !== b && linked(q, b));
+          if (h === ls.length) continue;
+          changed = true;
+          if (fromText && h > ls.length) {
+            for (let n = ls.length; n < h; n++) {
+              const q = claims.find(c => c !== b && !linked(c, b)) || newClaimFor(d, s, gid, b);
+              if (!claims.includes(q)) claims.push(q);
+              q.needs.push(cid);
+            }
+            const from = blocks.get(cid).s;
+            if (b.autoPlace) { b.autoPlace = false; if (from !== s) { from.paragraphs.splice(from.paragraphs.indexOf(b), 1); s.paragraphs.push(b); normalizeGroups(from); } }
+          } else if (fromText) {
+            for (const q of ls.slice(h)) { q.needs = q.needs.filter(x => x !== cid); if (q.cid) b.needs = b.needs.filter(x => x !== q.cid); }
+          } else if (h < ls.length) {
+            next = (trimmed(next) ? next + '\n\n' : '') + Array.from({ length: ls.length - h }, () => markerOf(cid)).join('\n\n');
+          } else {
+            for (let n = ls.length; n < h; n++) next = dropMarker(next, cid);
+          }
+        }
+        if (next !== text) setText(s, gid, next);
+      }
+    }
+    return changed;
+  }
+  /** `text` without its last marker of `cid` (and a blank that it leaves doubled). */
+  function dropMarker(text, cid) {
+    const m = markerOf(cid), i = text.lastIndexOf(m);
+    if (i < 0) return text;
+    let a = i, b = i + m.length;
+    if (text[a - 1] === ' ' && (b >= text.length || /\s/.test(text[b]))) a--;
+    else if (text[b] === ' ' && (a === 0 || /\s/.test(text[a - 1]))) b++;
+    return text.slice(0, a) + text.slice(b);
+  }
+  /** Remove every marker of the blocks `cids` (that are deleted) from the texts. */
+  function removeMarkers(d, cids) {
+    const gone = new Set(cids);
+    if (!gone.size) return;
+    for (const s of d.sections) for (const gid of headingsOf(s)) {
+      const text = getText(s, gid);
+      let next = text;
+      for (const cid of markersIn(text)) if (gone.has(cid)) next = dropMarker(next, cid);
+      if (next !== text) setText(s, gid, next);
+    }
+  }
+
+  /** Display math (`$$ … $$`), images (`![caption](path)`) and tables (a paragraph of `|` lines with a rule) written into the
+   *  text of heading `gid` become blocks of their own: each is replaced by its marker, and gets a new claim of the heading,
+   *  linked to it. Returns { text, made: [{ p, at, end }] } (`at`..`end`: where the marker stands in `text`). */
+  function absorbBlocks(d, s, gid, value) {
+    const used = IDS(d), made = [];
+    const found = [];
+    for (const m of value.matchAll(/\$\$([^]*?)\$\$/g)) if (trimmed(m[1])) found.push({ at: m.index, end: m.index + m[0].length, text: m[1].includes('\n') ? '$$\n' + trimmed(m[1]) + '\n$$' : '$$ ' + trimmed(m[1]) + ' $$' });
+    for (const m of value.matchAll(/!\[([^\]\n]*)\]\(([^)\s]+)\)/g)) found.push({ at: m.index, end: m.index + m[0].length, text: m[0] });
+    let off = 0;
+    for (const c of value.split(/(\n[ \t]*\n)/)) {
+      const ls = c.split('\n').filter(l => trimmed(l) !== '');
+      // the same test as kind(): what would be read as a table is one, so a text paragraph is never a block in disguise
+      if (ls.length && trimmed(ls[0]).startsWith('|') && ls.some(isRuleLine)) {
+        const a = off + c.indexOf(ls[0]);
+        found.push({ at: a, end: a + trimmed(c.slice(c.indexOf(ls[0]))).length, text: ls.map(trimmed).join('\n') });
+      }
+      off += c.length;
+    }
+    found.sort((x, y) => x.at - y.at);
+    let text = '', at = 0;
+    for (const f of found) {
+      if (f.at < at) continue;   // inside one found before (an image in a table, say)
+      // its card on the Map says what it is (a table without a `Table:` line has it as its caption)
+      const kd = kind(newParagraph({ text: f.text })), fg = figure(newParagraph({ text: f.text }));
+      const b = newParagraph({ text: f.text, cid: randomId('c', used), claim: kd === 'figure' ? (trimmed(fg.caption) || 'Figure') : kd === 'table' ? 'Table' : 'Equation' });
+      s.paragraphs.push(b);
+      const mk = markerOf(b.cid);
+      text += value.slice(at, f.at);
+      made.push({ p: b, at: text.length, end: text.length + mk.length });
+      text += mk;
+      at = f.end;
+    }
+    text += value.slice(at);
+    for (const m of made) { const q = newClaimFor(d, s, gid, m.p); used.add(q.cid); q.needs.push(m.p.cid); }
+    return { text, made };
+  }
+
+  /** Bring a document of format v1 to v2: every block that is linked to no claim is linked to the claim before it in its heading
+   *  (else the first after it, the heading's own claim, or a new claim), and every link gets its marker at the end of the text
+   *  of its heading. A block that is linked keeps its links, so it is in the paper where they are (which may be another text than
+   *  the one it stood after). Returns { twice: ids of the blocks in the paper more than once now (linked to several claims),
+   *  moved: ids of the blocks that are in another text now }, or null when there was nothing to do. */
+  function migrate(d) {
+    if (isV2(d)) return null;
+    assignIDs(d);
+    const home = new Map();   // block id -> the heading it stood in: `<section id>|<heading id>`
+    for (const s of d.sections) { const of = groupOf(s); s.paragraphs.forEach((b, k) => { if (isBlock(b)) home.set(b.cid, s.id + '|' + (of[k] || '')); }); }
+    const all = d.sections.flatMap(s => s.paragraphs.filter(q => isCard(q) || (kind(q) === 'group' && q.cid)));
+    for (const s of d.sections) {
+      const of = groupOf(s);
+      s.paragraphs.forEach((b, k) => {
+        if (!isBlock(b) || all.some(q => linked(q, b))) return;
+        const gid = of[k] || '', mine = s.paragraphs.map((q, j) => [q, j]).filter(([q, j]) => (of[j] || '') === gid && isCard(q));
+        const before = mine.filter(([, j]) => j < k).pop(), after = mine.find(([, j]) => j > k);
+        const head = gid ? s.paragraphs.find(q => q.id === gid) : null;
+        const q = (before || after || [])[0] || (head && head.cid ? head : null) || newClaimFor(d, s, gid, b);
+        q.needs.push(b.cid);
+      });
+    }
+    d.formatLine = formatLine;
+    placeBlocks(d);
+    const count = new Map(), at = new Map();
+    for (const s of d.sections) for (const gid of headingsOf(s)) for (const cid of markersIn(getText(s, gid))) {
+      count.set(cid, (count.get(cid) || 0) + 1);
+      if (!at.has(cid)) at.set(cid, new Set());
+      at.get(cid).add(s.id + '|' + gid);
+    }
+    return { twice: [...count].filter(([, n]) => n > 1).map(([cid]) => cid), moved: [...home].filter(([cid, h]) => at.has(cid) && !at.get(cid).has(h)).map(([cid]) => cid) };
   }
 
   /** The headings that are open after paragraphs[0 .. i-1], outermost first: [{ id, level }]. A heading closes every open
@@ -401,9 +598,9 @@
   }
 
   /** Written right after the front matter so a reader (or an LLM) learns the comment syntax. Never parsed. */
-  const formatLine = '<!-- archipelago v1: `# ` heading = section, island = its map position (id=s*). '
+  const formatLine = '<!-- archipelago v2: `# ` heading = section, island = its map position (id=s*). '
     + 'claim = one-line summary card of the paragraph below it (id=c*), needs = ids it depends on, '
-    + 'pos/w = floating figure/table/equation card on the map, `## ` to `##### ` = subsection (nested, closed by <!-- endgroup --> or <!-- endgroup ### -->), '
+    + 'pos/w = floating figure/table/equation card on the map, {{c*}} in the text = that block is placed there (linked to a claim of the heading), `## ` to `##### ` = subsection (nested, closed by <!-- endgroup --> or <!-- endgroup ### -->), '
     + '`<!-- subsection: -->` under a heading = the claim it was expanded from (id, needs). '
     + 'Notes at the end = loose notes on the map, not in the paper (id=u*), to = section or claim a note points at. -->';
   const isFormatLine = l => trimmed(l).startsWith('<!-- archipelago v');
@@ -993,6 +1190,7 @@
 
   return {
     uid, trimmed, oneLine, eq, newParagraph, newSection, newIdea, newDoc,
+    MARK_RE, markerOf, isV2, blocksById, markersIn, splitMarkers, claimsOf, placeBlocks, removeMarkers, absorbBlocks, migrate, formatLine,
     kind, isBlock, isMarker, isCard, isText, textSlot, textIndexes, getText, setText, normalizeText, chunks, groupName, setGroupName, figure, tableRows, equation,
     groupOf, groupAt, endOfGroup, normalizeGroups, numbering, plan, inactiveIds, endGroup, endMarker, level, withLevel, openAt, pathOf, subtreeEnd, shiftLevels, depthBelow, MAX_LEVEL,
     parse, serialize, repair, check, assignIDs, isDocument, isFormatLine,

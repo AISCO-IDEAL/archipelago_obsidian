@@ -350,3 +350,7 @@ button { cursor: default; box-shadow: none; }
 .prow.rgrow { padding-bottom: 14px; }
 .region.dragging { box-shadow: 0 6px 12px rgba(0, 0, 0, 0.2); z-index: 5; }
 .region .glabel { cursor: grab; }
+.card.block.loose { border-style: dashed; opacity: 0.75; }
+.pchip { display: inline-flex; align-items: center; gap: 3px; max-width: 100%; padding: 0 6px; margin: 0 1px; border-radius: 9px; vertical-align: 1px;
+  font: 11px/17px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: rgb(var(--hue)); background: rgba(var(--hue), 0.12); }
+.pchip.off { opacity: 0.5; text-decoration: line-through; }

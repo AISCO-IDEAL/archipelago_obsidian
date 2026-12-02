@@ -115,5 +115,53 @@ console.log('ids: new ones are random, old ones stay');
   ok(got !== 'caaaaaa' && taken.has(got), 'an id in use is not made again', got);
 }
 
+console.log('blocks placed in the text (format v2)');
+{
+  const kd = x => C.kind(C.newParagraph({ text: x }));
+  ok(kd('$$ x') === 'prose' && kd('![a](b') === 'prose' && kd('| a |\n|-') === 'prose', 'what is being typed is text until it is a whole block');
+  ok(kd('$$ x $$') === 'equation' && kd('![a](b.png)') === 'figure' && kd('| a |\n|---|') === 'table', 'a whole block is one');
+  const v1 = '<!-- archipelago v1 -->\n# S\n<!-- island: id=s1 x=0 y=0 -->\n\nIntro.\n\n<!-- claim: A | id=c1 -->\n\n<!-- claim: Fig | id=c2 pos=1,2 -->\n![cap](x.png)\n\n## G\n\nG text.\n\n<!-- claim: B | id=c3 -->\n\n<!-- claim: | id=c4 pos=3,4 -->\n$$ y = x $$\n\n<!-- claim: | id=c5 pos=5,6 -->\n$$ z $$\n';
+  const d = C.parse(v1), s = d.sections[0];
+  C.normalizeText(d);
+  ok(!C.isV2(d) && C.isV2(C.newDoc()), 'a v1 file is not v2, a new document is');
+  const mig = C.migrate(d);
+  const out = C.serialize(d), g = s.paragraphs.find(p => C.kind(p) === 'group').id;
+  ok(C.isV2(d) && out.startsWith('<!-- archipelago v2') && mig.twice.length === 0 && mig.moved.length === 0, 'migrate makes it v2', out);
+  ok(C.getText(s, '') === 'Intro.\n\n{{c2}}' && C.getText(s, g) === 'G text.\n\n{{c4}}\n\n{{c5}}', 'every block gets its marker at the end of the text of its heading', [C.getText(s, ''), C.getText(s, g)]);
+  ok(s.paragraphs.find(p => p.cid === 'c1').needs.join() === 'c2' && s.paragraphs.find(p => p.cid === 'c3').needs.join() === 'c4,c5', 'linked to the claim before it in its heading');
+  ok(C.migrate(d) === null && C.placeBlocks(d) === false, 'a v2 document is left as it is');
+  const ex = C.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'example.apg'), 'utf8'));
+  C.normalizeText(ex);
+  const m2 = C.migrate(ex);
+  ok(m2.moved.join() === 'c12' && m2.twice.length === 0, 'a block linked to a claim of another text goes there, and is reported', m2);
+  // the links decide: a new link adds a marker at the end, a removed link removes it
+  s.paragraphs.find(p => p.cid === 'c1').needs.push('c4');
+  ok(C.placeBlocks(d) && C.getText(s, '') === 'Intro.\n\n{{c2}}\n\n{{c4}}', 'a link to a claim adds the marker to the end of the claim\'s text');
+  s.paragraphs.find(p => p.cid === 'c3').needs = ['c5'];
+  C.placeBlocks(d);
+  ok(C.getText(s, g) === 'G text.\n\n{{c5}}', 'a removed link removes the marker', C.getText(s, g));
+  // the text decides: a marker moved into a sentence keeps its place, a removed marker removes the link
+  C.setText(s, g, 'G {{c5}} text. {{c2}}');
+  C.placeBlocks(d, new Set([s.id + '|' + g]));
+  ok(C.getText(s, g) === 'G {{c5}} text. {{c2}}' && s.paragraphs.find(p => p.cid === 'c3').needs.join() === 'c5,c2', 'a marker put into a text links its block to a claim of the heading');
+  C.setText(s, '', 'Intro.');
+  C.placeBlocks(d, new Set([s.id + '|']));
+  ok(s.paragraphs.find(p => p.cid === 'c1').needs.length === 0 && C.getText(s, g).includes('{{c2}}'), 'a marker removed from a text removes its link, the other one stays');
+  // a block twice in one text with one claim: a second claim for it
+  C.setText(s, g, 'G {{c5}} text. {{c2}} and again {{c5}}');
+  const n0 = s.paragraphs.length;
+  C.placeBlocks(d, new Set([s.id + '|' + g]));
+  ok(s.paragraphs.length === n0 + 1 && s.paragraphs.filter(p => p.needs.includes('c5')).length === 2, 'a second marker of a block in one text: a new claim for it');
+  // typed into the text: display math, an image and a table become blocks with a claim each
+  const r = C.absorbBlocks(d, s, '', 'See $$ a+b $$ and ![Plot](p.png).\n\n| a | b |\n|---|---|');
+  ok(r.made.length === 3 && /^See \{\{c\w+\}\} and \{\{c\w+\}\}\.\n\n\{\{c\w+\}\}$/.test(r.text), 'absorbBlocks: one marker each, where they were', r.text);
+  ok(r.made.map(m => C.kind(m.p)).join() === 'equation,figure,table' && r.made.every(m => s.paragraphs.some(q => C.isCard(q) && q.needs.includes(m.p.cid))), 'each a block, each linked to a new claim');
+  ok(r.made.map(m => m.p.claim).join() === 'Equation,Plot,Table', 'and each block says what it is (--check wants no empty claim)');
+  C.setText(s, '', r.text);
+  ok(C.placeBlocks(d) === false, 'and markers and links agree');
+  C.removeMarkers(d, [r.made[0].p.cid]);
+  ok(C.getText(s, '') === 'See and {{' + r.made[1].p.cid + '}}.\n\n{{' + r.made[2].p.cid + '}}', 'removeMarkers: the markers of a deleted block go', C.getText(s, ''));
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

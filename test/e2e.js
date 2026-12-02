@@ -11,7 +11,7 @@ const net = require('net');
 const { spawn, spawnSync } = require('child_process');
 const Core = require('../src/core.js');
 /** The example document in the form the plugin leaves a document in (one text per heading), so that opening it changes nothing. */
-const fixture = () => { const d = Core.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'example.apg'), 'utf8')); Core.normalizeText(d); return Core.serialize(d); };
+const fixture = () => { const d = Core.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'example.apg'), 'utf8')); Core.normalizeText(d); Core.migrate(d); return Core.serialize(d); };
 
 const ROOT = path.resolve(__dirname, '..');
 const shotsAt = process.argv.indexOf('--shots');
@@ -173,7 +173,7 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
     await openDoc(DOC);
     ok(await U('S.doc.sections.length') === 6 && await ev('T.qa(".island").length') === 6, 'six islands');
     ok(await ev('T.qa(".card").length') === 31, 'all cards drawn');
-    ok(await ev('T.qa("#noodles .hit").length') === 10, 'all noodles drawn');
+    ok(await ev('T.qa("#noodles .hit").length') === 11, 'all noodles drawn (with the link a block got when the example was brought to v2)');
     ok(await waitFor('T.q(".thumb img") && T.q(".thumb img").naturalWidth > 0'), 'the figure loads from the vault');
     ok(await ev('app.workspace.getActiveViewOfType(app.workspace.getLeavesOfType("archipelago-view")[0].view.constructor) !== null'), 'it is the active view');
     ok(await ev('app.workspace.getLeavesOfType("archipelago-view")[0].getDisplayText()') === 'example', 'tab title is the document name');
@@ -260,7 +260,7 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
 
     console.log('menus and the template strip');
     await rclick(1100, 820);
-    ok((await ev('T.qa(".menu .item").map(i => i.textContent).join("|")')) === 'New Section Here|New Idea Here|New Equation Here', 'right-click on the water opens the menu inside the view');
+    ok((await ev('T.qa(".menu .item").map(i => i.textContent).join("|")')) === 'New Section Here|New Idea Here|New Block Here▸', 'right-click on the water opens the menu inside the view');
     await shot('03-menu');
     await key('Escape');
     ok(await ev('T.qa(".menu").length') === 0, 'Escape closes it');
@@ -268,9 +268,12 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
     await rclick(c.x, c.y);
     ok(await ev('T.qa(".menu .item").some(i => i.textContent.startsWith("Link to"))'), 'a card has its own menu');
     await key('Escape');
-    const tpl = await ev('T.box(T.qa(".strip .tpl").find(t => t.title.startsWith("Table")))');
+    const tpl = await ev('T.box(T.qa(".strip .tpl").find(t => t.title.startsWith("Block")))');
     await dragTo(tpl, { x: 700, y: 760 });
-    ok(await U('S.doc.sections[S.doc.sections.length - 1].paragraphs.some(p => p.text.startsWith("|"))'), 'a table dropped from the strip is added');
+    ok(await waitFor('T.qa(".menu .item").map(i => i.textContent).join("|") === "Image…|Equation|Table"'), 'a block dropped from the strip asks what it holds', await ev('T.qa(".menu .item").map(i => i.textContent)'));
+    await ev('T.qa(".menu .item").find(i => i.textContent === "Table").click()');
+    ok(await U('S.doc.sections[S.doc.sections.length - 1].paragraphs.some(p => p.text.startsWith("|"))'), 'a table block is added');
+    ok(await waitFor('T.qa(".card.block.loose").length === 1'), 'on the Map only: it is in no text until it is linked to a claim');
     await key('z', CTRL); await settle();
 
     console.log('figures');
@@ -305,11 +308,32 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
     await ev(`(() => { const t = T.qa('.pedit')[0]; t.focus(); })()`);
     const before = await U('S.doc.sections.flatMap(s => s.paragraphs).length');
     ok(await pasteOn("T.ui().shadow.activeElement") === true, 'Ctrl+V in a paragraph of Prose takes the image, too');
-    ok(await waitFor(`T.ui().S.doc.sections.flatMap(s => s.paragraphs).some(p => p.text.startsWith("![Pasted image")) && T.ui().S.doc.sections.flatMap(s => s.paragraphs).length === ${before + 1}`), 'it becomes a figure paragraph below it');
+    ok(await waitFor(`T.ui().S.doc.sections.flatMap(s => s.paragraphs).some(p => p.text.startsWith("![Pasted image")) && T.ui().S.doc.sections.flatMap(s => s.paragraphs).length === ${before + 2}`), 'it becomes a figure block with a claim of its own');
+    ok(await waitFor(`(() => { const ps = T.ui().S.doc.sections.flatMap(s => s.paragraphs), f = ps.find(p => p.text.startsWith("![Pasted image")); return !!f && ps.some(p => p.needs.includes(f.cid)) && ps.some(p => p.text.includes("{{" + f.cid + "}}")); })()`), 'linked to its claim, its marker in the text where the caret was');
+    ok(await waitFor('T.qa(".pchip").length > 0'), 'the marker is shown as a chip');
     ok(await waitFor('T.qa(".pfig img").some(i => i.naturalWidth > 0)', 5000), 'which Prose shows');
     await ev('T.ui().undo()');
     await ev(`(() => { const t = T.qa('.pedit')[0]; t.focus(); })()`);
     ok(await pasteOn("T.ui().shadow.activeElement", true) === false, 'a clipboard with text as well, in a text field, pastes the text (the image is not taken)');
+    // display math typed into the text: one block with one claim, however many keys it took (it used to be copied at every key)
+    {
+      await ev(`(() => { const t = T.qa('.pedit')[0]; t.focus(); t.setSelectionRange(t.value.length, t.value.length); })()`);
+      const blocksNow = () => U('S.doc.sections.flatMap(s => s.paragraphs).filter(p => p.text.startsWith("$$")).length');
+      const nEq = await blocksNow(), nAll = await U('S.doc.sections.flatMap(s => s.paragraphs).length');
+      for (const ch of ' $$ a+b $$ then more') await type(ch);
+      await settle();
+      ok(await blocksNow() === nEq + 1 && await U('S.doc.sections.flatMap(s => s.paragraphs).length') === nAll + 2, 'typing $$ a+b $$ in Prose makes one equation block and one claim', { eq: await blocksNow(), all: await U('S.doc.sections.flatMap(s => s.paragraphs).length') });
+      const v = await ev(`T.ui().shadow.activeElement.value`);
+      ok(/\{\{c[a-z0-9]+\}\} then more$/.test(v), 'its marker stands where it was typed, and the typing goes on after it', v.slice(-60));
+      ok(disk().includes('$$ a+b $$'), 'the block is in the file');
+      // Backspace right after the marker removes it whole, and with it the link
+      for (const ch of ' then more') await key('Backspace');
+      await key('Backspace');
+      await settle();
+      ok(!/\{\{c[a-z0-9]+\}\}$/.test(await ev(`T.ui().shadow.activeElement.value`)), 'Backspace removes the marker whole');
+      ok(await U('(() => { const b = S.doc.sections.flatMap(s => s.paragraphs).filter(p => p.text === "$$ a+b $$")[0]; return !!b && !S.doc.sections.flatMap(s => s.paragraphs).some(p => p.needs.includes(b.cid)); })()'), 'and the link of its block with the claim: the block is on the Map only');
+      await ev(`T.ui().shadow.activeElement.blur()`);
+    }
     await ev('T.ui().setLevel("map")'); await waitFor('!!T.q("#map")');
     await settle();
     // the setting changes where the next one goes
@@ -915,7 +939,7 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
       ok(st.startsWith('Synced') && (await ev('T.body("c1")')).includes('there can handle'), 'Overleaf\'s wins where it was chosen', { st, text: await ev('T.body("c1")') });
       g('-C', olc, 'pull', '-q');
       const back = fs.readFileSync(olTex, 'utf8');
-      ok(back.includes('there can handle') && back.includes('edited on \\emph{Overleaf}') && back.includes('%% apg c1'), 'and Overleaf has the document\'s .tex, with its markers');
+      ok(back.includes('there can handle') && back.includes('edited on \\emph{Overleaf}') && /^%% apg s\w+\/\d+/m.test(back) && back.includes('\\label{eq:c12}'), 'and Overleaf has the document\'s .tex, with its markers (and the equation in its text)');
       ok(Core.check(olDisk()).length === 0, 'the document passes --check');
       // authors added on Overleaf are not lost
       g('-C', olc, 'pull', '-q');
@@ -1112,7 +1136,7 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
       await settle();
       ok(/^inactive: c\d+/m.test(nestDisk()) && await ev(`T.qa('.card.block')[0].classList.contains('off')`), 'a free-floating block has its own switch');
       await ev('T.ui().setLevel("prose")'); await waitFor('!!T.q("#prose")');
-      ok(!(await ev(`T.qa('.prow').map(r => r.textContent).join('|')`)).includes(blockCard || '\u0000'), 'and when it is off it is not in Prose');
+      ok(!(await ev(`T.qa('.peq, .pfig, .pblock .tgrid-wrap').map(r => r.textContent).join('|')`)).includes(blockCard || '\u0000') && await ev(`T.qa('.pchip.off').length === 1`), 'and when it is off it is not in Prose: only its marker is left in the text, struck through');
       await ev('T.ui().setLevel("map")'); await waitFor('!!T.q("#map")');
       await ev(`T.qa('.card.block')[0].querySelector('.bsw').click()`);
       await settle();
@@ -1331,7 +1355,7 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
     await ev('app.commands.executeCommandById("archipelago:open-as-markdown")');
     await sleep(800);
     ok(await viewType() === 'markdown' && (await ev('app.workspace.getMostRecentLeaf().view.file.path')) === 'Papers/second.md', 'Open as Markdown shows the same file as a note');
-    ok((await ev('app.workspace.getMostRecentLeaf().view.editor.getValue().includes("<!-- archipelago v1")')), 'with its format line and claim comments');
+    ok((await ev('app.workspace.getMostRecentLeaf().view.editor.getValue().includes("<!-- archipelago v2")')), 'with its format line and claim comments');
     await ev(`(async () => { const l = app.workspace.getMostRecentLeaf(); await l.setViewState({ type: 'markdown', state: { file: 'Papers/second.md', mode: 'preview' } }); })()`);
     await sleep(500);
     ok(await viewType() === 'markdown', 'and it stays a note when Obsidian changes the note mode');
@@ -1401,7 +1425,7 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
     await sleep(1500);
     ok(await viewType() === 'archipelago-view', 'opens it as a document');
     await ev('T.ui().saveNow()'); await sleep(1200);
-    ok(fs.readFileSync(path.join(vault, 'Papers', 'Alone.md'), 'utf8').includes('<!-- archipelago v1'), 'and only then does the file get the format line');
+    ok(fs.readFileSync(path.join(vault, 'Papers', 'Alone.md'), 'utf8').includes('<!-- archipelago v2'), 'and only then does the file get the format line');
     await ev('app.workspace.getMostRecentLeaf().detach()');
     await sleep(300);
 

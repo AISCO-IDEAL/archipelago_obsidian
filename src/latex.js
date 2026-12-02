@@ -492,6 +492,21 @@
     for (const s of d.sections) for (const p of s.paragraphs) for (const n of p.needs) if (p.cid && n !== p.cid && sources.has(n)) route(p.cid, n);
     for (const n of d.unplaced) if (n.to && sources.has(n.cid)) route(n.to, n.cid);
     const plan = C.plan(d);   // blocks that are switched off are not in the paper (core.js)
+    // Format v2: a block is in the paper where its markers stand in the text (core.js), each time with a label of its own
+    // (`fig:c12`, then `fig:c12-2`, …). The block itself is no piece of the body.
+    const v2 = C.isV2(d), blocks = v2 ? C.blocksById(d) : new Map(), times = new Map();
+    const blockTex = (b, key) => {
+      const k = C.kind(b);
+      return k === 'figure' ? figureBlock(b, key, ctx) : k === 'table' ? tableBlock(b, key, ctx) : equationBlock(b, key);
+    };
+    const placed = text => C.splitMarkers(text, blocks).map(x => {
+      if (typeof x === 'string') return C.trimmed(x) ? proseText(C.trimmed(x), ctx) : '';
+      const b = blocks.get(x.cid).p;
+      if (plan.hidden.has(b.id)) return '';
+      const n = (times.get(x.cid) || 0) + 1;
+      times.set(x.cid, n);
+      return blockTex(b, n === 1 ? x.cid : x.cid + '-' + n);
+    }).filter(Boolean).join('\n');
     d.sections.forEach((s, si) => {
       const sk = s.sid || 's#' + (si + 1), secOff = plan.secOff.has(s.id);
       if (!secOff) out.push({ key: sk, kind: 'section', tex: marker(sk) + '\n\\section{' + inline(C.trimmed(s.title), ctx) + '}' + (s.sid ? '\n\\label{sec:' + s.sid + '}' : '') });
@@ -551,13 +566,14 @@
           linked(p.cid);
           return;
         }
+        if (v2 && C.isBlock(p)) return;   // placed by its markers
         if (k === 'prose') claimOf(p);
         if (p.cid) linked(p.cid);
         if (k === 'figure') tex = figureBlock(p, key, ctx);
         else if (k === 'table') tex = tableBlock(p, key, ctx);
         else if (k === 'equation') tex = equationBlock(p, key);
         else if (C.trimmed(p.text) === '') { addPulled(p); return; }   // a claim without prose yet is not in the paper
-        else tex = proseText(p.text, ctx);
+        else tex = v2 ? placed(p.text) : proseText(p.text, ctx);
         out.push({ key, kind: k, tex: marker(key, p.claim) + '\n' + tex, cites: k === 'prose' ? citesIn(p.text) : [] });
         addPulled(p);
       });

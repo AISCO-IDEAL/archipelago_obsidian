@@ -13,9 +13,10 @@ Write a paper in Obsidian twice over: as a **map** of claims and arguments, and 
 
 ## Features
 
-- **Map:** islands (sections), claim cards, links (`needs`), notes, nested subsections down to LaTeX's depth, and figure, table and equation cards. Click the label of a subsection to select it: Delete removes it with its contents, Ctrl+Shift+G removes only the subsection and keeps its contents, a double click renames it.
+- **Map:** islands (sections), claim cards, links (`needs`), notes, nested subsections down to LaTeX's depth, and figure, table and equation cards. Drag a subsection by its label to move it, with everything in it, to another place or island (its level follows). Click the label of a subsection to select it: Delete removes it with its contents, Ctrl+Shift+G removes only the subsection and keeps its contents, a double click renames it.
 - **Blocks in or out of the paper:** every island and every free-floating figure, table or equation has a switch. One that is off is not in Prose or in the LaTeX, and not in the section numbers. Of an island that is off, only the claims that a claim of a block that is on depends on (`needs`) stay, each below the claim that needs it in Prose (marked with where it comes from). The switches are saved in the note's front matter (`inactive: s2, c10`), so every plugin version leaves them alone, and what is off is never emptied by an edit of the `.tex`.
-- **Images:** drop image files on the Map, or paste them (Ctrl+V; a screenshot, an image copied from a browser) on the Map or in Prose. They go into the document's `figures/`. A clipboard with text pastes the text.
+- **Figures, tables and equations (blocks):** a block is a card of its own on the Map (the *Block* button of the strip asks for an image, an equation or a table). It is in the paper once it is linked to a claim: then its marker `{{c12}}` stands in the text of that claim's section or subsection, at the end at first. Move the marker anywhere in that text, even into a sentence: there the block is in the LaTeX. Remove the link and the marker goes; delete the marker and the link goes. A block linked to two claims is in the paper twice (with labels `fig:c12`, `fig:c12-2`). In Prose a marker is one unit (Backspace, Delete and the arrow keys take it whole), shown as a chip, with the block itself below the text. Written into a text in Prose, `$$ … $$`, `![caption](path)` or a table becomes such a block, with a claim of its own linked to it, and its marker stays where it was written. A block that is in no text has a dashed border on the Map. Documents of the earlier format are brought to this one when they are opened: each block keeps its place (at the end of the text it stood in), except one that is linked to a claim of another text, which goes there (the status line names them).
+- **Images:** drop image files on the Map, or paste them (Ctrl+V; a screenshot, an image copied from a browser) on the Map or in Prose (there at the caret). They go into the document's `figures/`. A clipboard with text pastes the text.
 - **Prose:** one text field for each section and subsection, however many claims it has: the claims are a list beside it (↑ ↓ move a claim, ↳ makes a subsection of it), the text is yours to write, and a blank line starts a new paragraph. All of it is in the PDF. In the file the text is the paragraphs right under the heading, without a claim; a document that still has prose in its claims is brought to this form when it is opened (the next autosave writes it). Numbered headings, styles (bold, italic, strikethrough, highlight, colour, comment) via the context menu or shortcuts, link suggestions.
 - **LaTeX / PDF:**
   - Templates live in `<Archipelago folder>/latex_templates/`.
@@ -28,7 +29,7 @@ Write a paper in Obsidian twice over: as a **map** of claims and arguments, and 
 - **Overleaf:**
   - Zip export for upload.
   - Two-way Git sync, by hand or as auto-sync every N minutes for each note.
-  - Overleaf's edits come back into the document: text, headings, captions, tables, equations, title, author and date.
+  - Overleaf's edits come back into the document: text, headings, captions, tables, equations, title, author and date. A figure, table or equation is known by its `\label` (`fig:c12`, `eq:c12-2`): moved to another place or another paragraph in Overleaf, its marker moves along (and its link, to a claim of that text); removed there, its marker and link go, the block stays on the Map.
   - A changed preamble can be kept as the document's template.
   - Conflicts ask.
 - **The way back:** a `.tex` edited elsewhere can be taken over. LaTeX that has no Markdown form stays raw LaTeX, so nothing is lost.
@@ -63,7 +64,7 @@ A document is a Markdown file, and Obsidian has no API to give a view to some `.
 
 ## Planned
 
-AI help for templates and compile errors, collapse and drag of subsections, and Overleaf comments.
+AI help for templates and compile errors, collapse of subsections, and Overleaf comments.
 
 ## Development
 

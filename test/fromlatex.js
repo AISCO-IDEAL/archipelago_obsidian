@@ -157,5 +157,25 @@ console.log('random ids (the round trip through LaTeX and back)');
   ok(r2.changed === 1 && C.serialize(d2).includes('edited in Overleaf'), 'an edit made in Overleaf finds its place by the random id', r2.report);
 }
 
+console.log('blocks in the text (format v2)');
+{
+  const src = C.formatLine + '\n# S\n<!-- island: id=s1 x=0 y=0 -->\n\nIntro {{c4}} after it.\n\n<!-- claim: A | id=c1 needs=c4 -->\n\n## G\n\nG text.\n\n{{c2}}\n\n{{c4}}\n\n<!-- claim: B | id=c3 needs=c2,c4 -->\n\n<!-- claim: Fig | id=c2 pos=1,2 -->\n![cap](x.png)\n\n<!-- claim: | id=c4 pos=3,4 -->\n$$ y = x $$\n';
+  const o = { template: '{{body}}', figurePath: p => p }, d = C.parse(src), tex = L.toLatex(d, o).tex;
+  ok(/Intro\n\\begin\{equation\}\ny = x\n\\label\{eq:c4\}\n\\end\{equation\}\nafter it\./.test(tex), 'a block stands in the paragraph where its marker is', tex);
+  ok(tex.includes('\\label{eq:c4-2}') && !tex.includes('%% apg c4') && !tex.includes('%% apg c2'), 'once more with a label of its own; a block is no piece of its own');
+  ok(F.importTex(C.parse(src), { ...o, theirs: tex }).changed === 0, 'its own export changes nothing');
+  let t2 = tex.replace('y = x\n\\label{eq:c4}', 'y = 2x\n\\label{eq:c4}');
+  const fig = t2.match(/\\begin\{figure\}[^]*?\\end\{figure\}\n?/)[0];
+  t2 = t2.replace(fig, '').replace('after it.', 'after it.\n' + fig.trim());
+  const d2 = C.parse(src), r = F.importTex(d2, { ...o, theirs: t2, base: tex }), s = d2.sections[0], g = s.paragraphs.find(p => C.kind(p) === 'group').id;
+  ok(para(d2, 'c4').text === '$$ y = 2x $$', 'an equation edited in the .tex is taken over into its block', r.report);
+  ok(C.getText(s, '') === 'Intro {{c4}} after it. {{c2}}' && !C.getText(s, g).includes('{{c2}}'), 'a figure moved in the .tex: its marker moves', [C.getText(s, ''), C.getText(s, g)]);
+  ok(para(d2, 'c1').needs.join() === 'c4,c2' && para(d2, 'c3').needs.join() === 'c4', 'and its link follows to a claim of the text it is in now', [para(d2, 'c1').needs, para(d2, 'c3').needs]);
+  const t3 = tex.replace(/\n\\begin\{equation\}\ny = x\n\\label\{eq:c4\}\n\\end\{equation\}\n/, '\n');
+  const d3 = C.parse(src);
+  F.importTex(d3, { ...o, theirs: t3, base: tex });
+  ok(C.getText(d3.sections[0], '') === 'Intro after it.' && para(d3, 'c1').needs.length === 0 && para(d3, 'c4'), 'removed from a paragraph in the .tex: the marker and its link go, the block stays on the Map', C.getText(d3.sections[0], ''));
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

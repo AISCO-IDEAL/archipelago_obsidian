@@ -276,6 +276,16 @@
     return g ? g[0] : null;
   }
 
+  /** The figures, tables and equations of a text that carry a label of a block: [{ at, end, env, label, cid }]. */
+  function labelledEnvs(text) {
+    const out = [];
+    for (const m of String(text || '').matchAll(/\\begin\{(equation|figure\*?|table)\}[^]*?\\end\{\1\}/g)) {
+      const l = m[0].match(/\\label\{(eq|fig|tab):([A-Za-z0-9_]+?)(-\d+)?\}/);
+      if (l) out.push({ at: m.index, end: m.index + m[0].length, env: m[0], label: l[1] + ':' + l[2] + (l[3] || ''), cid: l[2] });
+    }
+    return out;
+  }
+
   /** The document's pieces by key: sections and paragraphs, keyed as latex.js keys them. */
   function itemsOf(d) {
     const items = new Map();
@@ -327,6 +337,10 @@
     const om = map(O), tm = map(T), bm = B ? map(B) : null;
     const items = itemsOf(d), inserts = [];
     let changed = 0;
+    // Format v2: the blocks are in the pieces of the text, told by their labels (`eq:c12`, `fig:c12-2`, …).
+    const v2 = C.isV2(d), blocks = v2 ? C.blocksById(d) : new Map();
+    const envsOf = x => { const m = new Map(); for (const p of x ? x.pieces : []) for (const e of labelledEnvs(p.body)) if (!m.has(e.label)) m.set(e.label, e.env); return m; };
+    const oursEnv = v2 ? envsOf(O) : new Map(), baseEnv = v2 && B ? envsOf(B) : null, taken = new Map();
     // Title, author and date are the document's (front matter): changed in the .tex, they are taken over.
     for (const [cmd, what] of [['title', 'title'], ['author', 'author'], ['date', 'date']]) {
       const t = argOf(T.head, cmd), o = argOf(O.head, cmd), b = B ? argOf(B.head, cmd) : null;
@@ -357,7 +371,21 @@
         return true;
       }
       if (it.type === 'prose') {
-        const paras = blocksMd(body, p.text);
+        // the blocks in it become their markers again (a change of one is taken over into the block)
+        let src = body;
+        const marks = [];
+        if (v2) {
+          let out = '', at = 0;
+          for (const e of labelledEnvs(body)) {
+            if (!blocks.has(e.cid)) continue;
+            out += body.slice(at, e.at) + 'APGMARK' + marks.length + 'Q';
+            at = e.end;
+            marks.push(e);
+            takeBlock(e);
+          }
+          src = out + body.slice(at);
+        }
+        const paras = blocksMd(src, p.text).map(md => md.replace(/APGMARK(\d+)Q/g, (all, i) => C.markerOf(marks[+i].cid)));
         p.text = paras.length ? paras[0] : '';
         for (const md of paras.slice(1).reverse()) inserts.push({ s: it.s, after: p, p: C.newParagraph({ text: md }) });
         if (!paras.length) {
@@ -399,6 +427,18 @@
       }
       return note('skipped', key, 'Not taken over');
     };
+    /** A block as it is in the .tex (`e`, from labelledEnvs): its content is taken over when it changed there only. */
+    function takeBlock(e) {
+      const o = oursEnv.get(e.label), b = baseEnv ? baseEnv.get(e.label) : undefined;
+      if (o !== undefined && same(e.env, o)) return;
+      if (b !== undefined && same(e.env, b)) return;   // changed in the document only: the next export has it
+      if (b !== undefined && o !== undefined && !same(o, b)) return note('conflict', e.cid, 'A block was changed in the document and in the .tex: the document\'s version is kept');
+      if (taken.has(e.cid)) { if (!same(taken.get(e.cid), e.env)) note('conflict', e.cid, 'A block that is in the paper more than once was changed in two ways in the .tex: the first is taken over'); return; }
+      taken.set(e.cid, e.env);
+      const bl = blocks.get(e.cid), before = bl.p.text;
+      const ok = apply(e.cid, { type: C.kind(bl.p), s: bl.s, p: bl.p }, e.env);
+      if (ok === true && bl.p.text !== before) { changed++; note('applied', e.cid, 'The block was taken over'); }
+    }
 
     for (const [key, o] of om) {
       if (key.startsWith('cite:')) continue;   // made from the papers of claims: moved or removed in the .tex, it stays that way there
@@ -426,6 +466,8 @@
     }
     for (const t of T.pieces) {
       if (!om.has(t.key) && !t.key.startsWith('cite:') && !(bm && bm.has(t.key))) note('skipped', t.key, 'A piece the document does not have (its marker line was copied or made up): not taken over');
+      // a .tex written before the blocks stood in the text has each block as a piece of its own: an edit of it is not lost unseen
+      else if (v2 && !om.has(t.key) && blocks.has(t.key) && bm && bm.has(t.key) && !same(bm.get(t.key).body, t.body)) note('skipped', t.key, 'A figure, table or equation was edited in a .tex of the earlier layout (a piece of its own): not taken over, copy the change by hand');
     }
     for (const ins of inserts) {
       const k = ins.s.paragraphs.indexOf(ins.after);
@@ -433,6 +475,8 @@
       changed++;
     }
     for (const s of d.sections) { if (drop.size) s.paragraphs = s.paragraphs.filter(p => !drop.has(p)); C.normalizeGroups(s); }
+    // a block that was moved to another text, or removed from one, in the .tex: its links follow its markers
+    if (v2 && C.placeBlocks(d, true)) note('applied', '', 'Figures, tables or equations were moved or removed in the .tex: their links on the Map follow');
     return { changed, report, preamble };
   }
 
