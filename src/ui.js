@@ -2022,7 +2022,7 @@ function paintNoodles(fr) {
   for (const l of links()) {
     const a = endFrame(l.src, fr), b = endFrame(l.dst, fr);
     if (!a || !b) continue;
-    const c = noodleControls(a, b, 6 / S.zoom).map(T);
+    const c = noodleControls(a, b, 0).map(T);
     const d = `M${c[0].x} ${c[0].y}C${c[1].x} ${c[1].y} ${c[2].x} ${c[2].y} ${c[3].x} ${c[3].y}`;
     const selected = !!S.selectedLink && S.selectedLink.src === l.src && S.selectedLink.dst === l.dst;
     const hv = S.hovered, lit = selected || hv === null || hv === l.src || hv === l.dst;
