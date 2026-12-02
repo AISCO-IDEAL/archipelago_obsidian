@@ -119,8 +119,10 @@ button { cursor: default; box-shadow: none; }
 /* tables (map cards and prose) */
 .tgrid-wrap { position: relative; }
 .tgrid { display: grid; background: var(--paper); border: 1px solid var(--hairline); border-radius: 4px; overflow: hidden; }
-.tgrid .cell { padding: 3px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 1.3em; border-top: 1px solid var(--hairline); }
+.tgrid .cell { padding: 3px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 1.3em; line-height: 1.3em; border-top: 1px solid var(--hairline); border-left: 1px solid var(--hairline); }
+.tgrid .cell.c0 { border-left: 0; }
 .tgrid .cell.r0 { font-weight: 600; background: var(--well); border-top: 0; }
+.tgrid .cell.sel { box-shadow: inset 0 0 0 2px var(--accent); }
 .tgrid .cell input { width: 100%; font: inherit; user-select: text; }
 .tgrid-wrap .plus { position: absolute; z-index: 2; display: none; width: 18px; height: 18px; border: 0; padding: 0; background: none;
   align-items: center; justify-content: center; }
@@ -220,6 +222,7 @@ button { cursor: default; box-shadow: none; }
 
 /* ---- LaTeX and PDF ---- */
 #latex, #pdfview { position: absolute; inset: 0; overflow-y: auto; background: var(--water); }
+#pdfview { overflow-x: auto; }
 .texbar { position: sticky; top: 0; z-index: 5; display: flex; justify-content: space-between; align-items: center; gap: 12px;
   padding: 6px 14px; background: var(--bar); border-bottom: 1px solid var(--hairline); }
 .texbar .grp { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -262,7 +265,7 @@ button { cursor: default; box-shadow: none; }
 .tl.err { background: rgba(217, 83, 79, 0.14); }
 :host(.dark) .tl .k { color: #7fb0e8; }
 :host(.dark) .tl .m { color: #c79ae0; }
-.pages { display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 20px 24px 48px; }
+.pages { display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 20px 24px 48px; width: max-content; min-width: 100%; box-sizing: border-box; }
 .page { background: #fff; box-shadow: 0 2px 12px rgba(0, 0, 0, 0.15); line-height: 0; }
 .texempty { padding: 60px 20px; text-align: center; color: var(--secondary); }
 
@@ -354,3 +357,8 @@ button { cursor: default; box-shadow: none; }
 .pchip { display: inline-flex; align-items: center; gap: 3px; max-width: 100%; padding: 0 6px; margin: 0 1px; border-radius: 9px; vertical-align: 1px;
   font: 11px/17px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: rgb(var(--hue)); background: rgba(var(--hue), 0.12); }
 .pchip.off { opacity: 0.5; text-decoration: line-through; }
+/* a block shown in the text where its marker stands */
+.pview .pblk { white-space: normal; position: relative; margin: 6px 0; }
+.pview .pblk-x { position: absolute; top: 2px; right: 2px; z-index: 3; display: none; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%;
+  background: var(--hover); color: var(--secondary); font: 13px/18px var(--sans); text-align: center; cursor: pointer; }
+.pview .pblk:hover .pblk-x { display: block; }

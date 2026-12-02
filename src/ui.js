@@ -752,7 +752,7 @@ function setEquation(id, v) {
 const blockItems = w => [
   { label: 'Image…', action: async () => { try { const r = await host.pickImage(); if (r) addFigureRef(r, w); } catch { setStatus('Could not add the image'); } } },
   { label: 'Equation', action: () => addEquation(w) },
-  { label: 'Table', action: () => addBlock('', '|   |   |\n|---|---|\n|   |   |\n|   |   |', w) },
+  { label: 'Table', action: () => addBlock('Table', '|   |   |\n|---|---|\n|   |   |\n|   |   |', w) },
 ];
 
 /** Create a palette object at a map-local point (`ev`: the pointer event, where a menu opens). */
@@ -1925,15 +1925,23 @@ function tableGrid(id, rows, size, nativeClick) {
   rows.forEach((row, r) => {
     for (let c = 0; c < cols; c++) {
       const ref = { id, r, c }, text = c < row.length ? row[c] : '';
-      const cell = h('div', { class: 'cell' + (r === 0 ? ' r0' : ''), data: { r, c } });
+      const cell = h('div', { class: 'cell' + (r === 0 ? ' r0' : '') + (c === 0 ? ' c0' : ''), data: { r, c } });
       if (sameCell(S.editingCell, ref)) cell.append(cellInput(ref, text, rows.length, cols)); else cell.textContent = text || ' ';
       if (nativeClick) cell.addEventListener('click', () => { if (!sameCell(S.editingCell, ref)) setEditingCell(ref); });
       cell.addEventListener('contextmenu', e => {
-        if (isTextTarget(e.target)) return;
+        // the cell's own menu, also while it is being edited (the text field has no use for the native one here)
         e.preventDefault(); e.stopPropagation();
+        const fill = (x, n) => x.concat(Array(Math.max(0, n - x.length)).fill(''));
+        const edit = f => { S.editingCell = null; editTable(id, rs => f(rs.map(x => fill(x, cols)))); };
+        cell.classList.add('sel');
         showMenu(e.clientX, e.clientY, [
-          { label: 'Delete Row', disabled: rows.length <= 1, action: () => { S.editingCell = null; editTable(id, rs => { rs.splice(r, 1); return rs; }); } },
-          { label: 'Delete Column', disabled: cols <= 1, action: () => { S.editingCell = null; editTable(id, rs => rs.map(x => { if (c < x.length) x.splice(c, 1); return x; })); } },
+          { label: 'Insert Row Above', action: () => edit(rs => { rs.splice(r, 0, Array(cols).fill('')); return rs; }), disabled: r === 0 },
+          { label: 'Insert Row Below', action: () => edit(rs => { rs.splice(r + 1, 0, Array(cols).fill('')); return rs; }) },
+          { label: 'Insert Column Left', action: () => edit(rs => rs.map(x => { x.splice(c, 0, ''); return x; })) },
+          { label: 'Insert Column Right', action: () => edit(rs => rs.map(x => { x.splice(c + 1, 0, ''); return x; })) },
+          { sep: true },
+          { label: 'Delete Row', danger: true, disabled: rows.length <= 1, action: () => edit(rs => { rs.splice(r, 1); return rs; }) },
+          { label: 'Delete Column', danger: true, disabled: cols <= 1, action: () => edit(rs => rs.map(x => { x.splice(c, 1); return x; })) },
         ]);
       });
       grid.append(cell);
@@ -2331,8 +2339,20 @@ function textEditor(sid, gid, ids) {
   // A click on a link of the shown text opens it (the invisible text field lies on top, so it is asked by position).
   ta.addEventListener('mousedown', e => {
     if (e.button !== 0 || shadow.activeElement === ta) return;
+    // the field lies on top of the shown text, and of the blocks in it: a click on a block is the block's (a table cell, the image)
+    const blk = shadow.elementsFromPoint(e.clientX, e.clientY).find(x => x !== ta && view.contains(x) && x.closest('.pblk'));
+    if (blk) {
+      e.preventDefault();
+      if (/^(INPUT|TEXTAREA)$/.test(blk.tagName)) blk.focus(); else blk.click();
+      return;
+    }
     const hit = [...view.querySelectorAll('.r-link')].find(l => [...l.getClientRects()].some(r => e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom));
     if (hit) { e.preventDefault(); openLink({ link: hit.dataset.link, url: !!hit.dataset.url }); }
+  });
+  ta.addEventListener('contextmenu', e => {
+    if (shadow.activeElement === ta) return;
+    const blk = shadow.elementsFromPoint(e.clientX, e.clientY).find(x => x !== ta && view.contains(x) && x.closest('.pblk'));
+    if (blk) { e.preventDefault(); blk.dispatchEvent(new (win().MouseEvent)('contextmenu', { bubbles: true, cancelable: true, composed: true, clientX: e.clientX, clientY: e.clientY })); }
   });
   ta.addEventListener('click', e => {
     if (!(e.ctrlKey || e.metaKey) || ta.selectionStart !== ta.selectionEnd) return;
@@ -2340,7 +2360,7 @@ function textEditor(sid, gid, ids) {
     if (l) openLink(l);
   });
   const ph = ta.placeholder;
-  const paint = () => view.replaceChildren(...(ta.value ? markedNodes(ta.value) : [h('span', { class: 'ph' }, ph)]));
+  const paint = () => view.replaceChildren(...(ta.value ? markedNodes(ta.value, sid) : [h('span', { class: 'ph' }, ph)]));
   paint();
   styleable(ta);
   const sync = () => {
@@ -2430,10 +2450,29 @@ function markerRanges(text) {
   return r;
 }
 
-/** A text as DOM (richNodes), with a chip for the marker of each block: what it is and a few words of it. */
-function markedNodes(text) {
-  const blocks = C.blocksById(S.doc);
-  return C.splitMarkers(text, blocks).flatMap(x => (typeof x === 'string' ? (x ? richNodes(x) : []) : [blockChip(blocks.get(x.cid).p)]));
+/** A text as DOM (richNodes), with each block shown where its marker stands (a block that is switched off as a chip, struck
+ *  through). Blanks next to a block are dropped: the block is a paragraph of its own. */
+function markedNodes(text, sid) {
+  const blocks = C.blocksById(S.doc), parts = C.splitMarkers(text, blocks), off = C.plan(S.doc).hidden;
+  return parts.flatMap((x, i) => {
+    if (typeof x === 'string') {
+      // what follows a block starts on a line of its own: the blanks between are dropped
+      const s = i > 0 ? x.replace(/^\s+/, '') : x;
+      return s ? richNodes(s) : [];
+    }
+    const b = blocks.get(x.cid).p;
+    if (off.has(b.id)) return [blockChip(b)];
+    // the marker stays (a chip, where it stands in the text) and the block is shown right below it
+    const el = proseBlock(b, C.kind(b), sid);
+    el.classList.add('pblk');
+    const rm = h('button', { class: 'pblk-x', title: 'Take this out of the text (the block stays on the Map)', onclick: ev => { ev.stopPropagation(); unplaceBlock(x.cid); } }, '×');
+    el.append(rm);
+    return [blockChip(b), el];
+  });
+}
+/** The marker of block `cid` out of the text it is in, and with it the link to the claim. */
+function unplaceBlock(cid) {
+  act(() => { C.removeMarkers(S.doc, [cid]); C.placeBlocks(S.doc, true); });
 }
 function blockChip(p) {
   const k = C.kind(p), f = C.figure(p);
@@ -2596,12 +2635,9 @@ function renderProse(main) {
         notes.push(claimRow(q, { sid: qs.id, hu: hue(S.doc.sections.indexOf(qs)), rail: false, depth: 0, from: qs.title }));
       }
     });
-    // the blocks that stand in the text, below it, to be looked at and edited (where they stand is the chip in the text)
-    const blocks = C.blocksById(S.doc);
-    const shown = [...new Set(C.markersIn(C.getText(s, gid), blocks))].map(cid => blocks.get(cid).p).filter(b => !pl.hidden.has(b.id));
     return h('div', { class: 'prow rgrow' + (rail ? ' rail' : ''), data: { ids: ids.join(' '), sec: sid }, style: { '--hue': hu, '--depth': depth } },
       h('div', { class: 'hl' }), h('div', { class: 'mcol' }, ...notes),
-      h('div', { class: 'pblock' }, textEditor(sid, gid, ids), ...shown.map(b => proseBlock(b, C.kind(b), sid))));
+      h('div', { class: 'pblock' }, textEditor(sid, gid, ids)));
   };
 
   const inner = h('div', { class: 'inner' });
@@ -3251,7 +3287,7 @@ function renderLatex(main) {
   if (!fresh) sc.scrollTop = top;
 }
 
-let pdfShown = null, pdfJob = 0;
+let pdfShown = null, pdfJob = 0, pdfZoom = 1, pdfZoomTimer = null;
 
 function renderPdf(main) {
   mapEl = null;
@@ -3283,7 +3319,7 @@ async function drawPdf(sc, pages, data) {
   try {
     const pdfjs = await host.latex.pdfjs();
     const pdf = await pdfjs.getDocument({ data: new Uint8Array(data.slice(0)) }).promise;
-    const width = Math.max(300, Math.min(sc.clientWidth - 48, 1000)), dpr = win().devicePixelRatio || 1, out = [];
+    const width = Math.round(Math.max(300, Math.min(sc.clientWidth - 48, 1000)) * pdfZoom), dpr = Math.min(win().devicePixelRatio || 1, 3), out = [];
     for (let n = 1; n <= pdf.numPages; n++) {
       const page = await pdf.getPage(n);
       if (job !== pdfJob || destroyed) return;
@@ -3295,9 +3331,9 @@ async function drawPdf(sc, pages, data) {
       out.push(h('div', { class: 'page' }, c));
     }
     if (job !== pdfJob || destroyed) return;
-    const top = sc.scrollTop;
+    const top = sc.scrollTop, left = sc.scrollLeft;
     pages.replaceChildren(...out);
-    sc.scrollTop = top;
+    sc.scrollTop = top; sc.scrollLeft = left;
     if (typeof pdf.destroy === 'function') pdf.destroy();
   } catch (e) {
     if (job === pdfJob) pages.replaceChildren(h('div', { class: 'texempty' }, 'The PDF cannot be shown: ' + (e.message || e)));
@@ -3336,8 +3372,22 @@ rootEl.addEventListener('keydown', e => {
 });
 // Text fields keep their native menu; elsewhere the view has its own menus.
 rootEl.addEventListener('contextmenu', e => { if (!isTextTarget(shadow.activeElement) || !isTextTarget(e.target)) e.preventDefault(); });
-// Pinching and Ctrl+scroll must not zoom Obsidian itself.
-rootEl.addEventListener('wheel', e => { if (e.ctrlKey || e.metaKey) e.preventDefault(); }, { passive: false });
+// Pinching and Ctrl+scroll must not zoom Obsidian itself. In the PDF they zoom the pages: at once by scaling what is drawn, then
+// the pages are drawn again at the new size.
+rootEl.addEventListener('wheel', e => {
+  if (!(e.ctrlKey || e.metaKey)) return;
+  e.preventDefault();
+  const sc = S.level === 'pdf' ? shadow.getElementById('pdfview') : null;
+  if (!sc || !sc.contains(e.target)) return;
+  const next = Math.min(4, Math.max(0.4, pdfZoom * Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.01)))), r = next / pdfZoom;
+  if (r === 1) return;
+  pdfZoom = next;
+  const box = sc.getBoundingClientRect(), x = e.clientX - box.left, y = e.clientY - box.top;
+  for (const c of sc.querySelectorAll('.page canvas')) { c.style.width = parseFloat(c.style.width) * r + 'px'; c.style.height = parseFloat(c.style.height) * r + 'px'; }
+  sc.scrollTop = (sc.scrollTop + y) * r - y; sc.scrollLeft = (sc.scrollLeft + x) * r - x;
+  clearTimeout(pdfZoomTimer);
+  pdfZoomTimer = setTimeout(() => { if (!destroyed && S.level === 'pdf') { pdfShown = null; requestRender(); } }, 250);
+}, { passive: false });
 // Ctrl+V with an image on the clipboard adds a figure (Map and Prose). A clipboard with text, in a text field, pastes the text.
 rootEl.addEventListener('paste', e => {
   if (S.conflict || (S.level !== 'map' && S.level !== 'prose')) return;

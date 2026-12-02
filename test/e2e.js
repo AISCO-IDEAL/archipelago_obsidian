@@ -274,7 +274,17 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
     await ev('T.qa(".menu .item").find(i => i.textContent === "Table").click()');
     ok(await U('S.doc.sections[S.doc.sections.length - 1].paragraphs.some(p => p.text.startsWith("|"))'), 'a table block is added');
     ok(await waitFor('T.qa(".card.block.loose").length === 1'), 'on the Map only: it is in no text until it is linked to a claim');
-    await key('z', CTRL); await settle();
+    {
+      const cell = await ev('T.box(T.qa(".card.block.loose .cell").find(c => c.dataset.r === "1" && c.dataset.c === "1"))');
+      ok(await ev('getComputedStyle(T.q(".card.block.loose .cell.c0 + .cell")).borderLeftWidth') === '1px', 'the cells have vertical lines');
+      await rclick(cell.x, cell.y);
+      ok(await ev('T.qa(".menu .item").map(i => i.textContent).join("|")') === 'Insert Row Above|Insert Row Below|Insert Column Left|Insert Column Right|Delete Row|Delete Column', 'a table cell has a menu to insert and delete rows and columns', await ev('T.qa(".menu .item").map(i => i.textContent)'));
+      await ev('T.qa(".menu .item").find(i => i.textContent === "Delete Column").click()');
+      await settle();
+      ok(await U('(() => { const p = S.doc.sections[S.doc.sections.length - 1].paragraphs.filter(p => p.text.startsWith("|")).pop(); return p.text.split("\\n")[0].split("|").length === 3; })()'), 'Delete Column removes the column of the cell');
+    }
+    await key('z', CTRL); await key('z', CTRL); await settle();
+    ok(!(await U('S.doc.sections.flatMap(s => s.paragraphs).some(p => p.text.startsWith("|   |"))')), 'undo takes the column edit and then the table back');
 
     console.log('figures');
     // from the disk: Obsidian's index has no .bib or .tex files unless "Detect all file extensions" is on
@@ -310,7 +320,11 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
     ok(await pasteOn("T.ui().shadow.activeElement") === true, 'Ctrl+V in a paragraph of Prose takes the image, too');
     ok(await waitFor(`T.ui().S.doc.sections.flatMap(s => s.paragraphs).some(p => p.text.startsWith("![Pasted image")) && T.ui().S.doc.sections.flatMap(s => s.paragraphs).length === ${before + 2}`), 'it becomes a figure block with a claim of its own');
     ok(await waitFor(`(() => { const ps = T.ui().S.doc.sections.flatMap(s => s.paragraphs), f = ps.find(p => p.text.startsWith("![Pasted image")); return !!f && ps.some(p => p.needs.includes(f.cid)) && ps.some(p => p.text.includes("{{" + f.cid + "}}")); })()`), 'linked to its claim, its marker in the text where the caret was');
-    ok(await waitFor('T.qa(".pchip").length > 0'), 'the marker is shown as a chip');
+    ok(await waitFor('T.qa(".pview .pblk img").some(i => i.naturalWidth > 0)', 5000), 'the block is shown where its marker stands, in the text');
+    ok(await ev(`(() => { const v = T.qa('.pview').find(x => x.querySelector('.pblk')); return !!v && [...v.children].some(c => c.classList.contains('pblk')); })()`), 'inside the text of its heading');
+    await ev(`T.ui().shadow.activeElement.blur()`); await sleep(200);
+    await ev(`T.q('.pview .pblk').scrollIntoView({ block: 'center' })`);
+    ok(await ev(`(() => { const b = T.q('.pview .pblk'), r = b.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2; const ta = T.ui().shadow.elementsFromPoint(x, y).find(e => e.classList && e.classList.contains('pedit')); return !!ta; })()`), 'the text field lies on top of it (clicks are handed on to the block)');
     ok(await waitFor('T.qa(".pfig img").some(i => i.naturalWidth > 0)', 5000), 'which Prose shows');
     await ev('T.ui().undo()');
     await ev(`(() => { const t = T.qa('.pedit')[0]; t.focus(); })()`);
