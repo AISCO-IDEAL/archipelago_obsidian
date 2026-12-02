@@ -3104,7 +3104,7 @@ function proseBlock(p, kind, sid) {
       img.addEventListener('error', () => img.replaceWith(missing('Missing image ' + f.path)));
       shown.append(img);
     } else shown.append(missing('Missing image ' + (f ? f.path : '')));
-    shown.append(h('div', { class: 'cap' }, f ? f.caption : ''));
+    if (!S.sourceOpen.has(id)) shown.append(h('div', { class: 'cap' }, f ? f.caption : ''));   // while edited, the field below is the caption
   } else {
     shown = h('div', { class: 'peq' }, C.equation(p));
   }
@@ -3115,7 +3115,18 @@ function proseBlock(p, kind, sid) {
     requestRender();
   });
   el.append(shown);
-  if (S.sourceOpen.has(id)) {
+  if (S.sourceOpen.has(id) && kind === 'figure') {
+    // a figure: only its caption is edited (the path stays hidden; its source is the ⓘ)
+    const f = C.figure(p);
+    const ta = h('textarea', { class: 'pcap', rows: 1, placeholder: 'Caption', value: f ? f.caption : '', data: { key: 'cap:' + id, autofocus: 'end' } });
+    ta.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); ta.blur(); } });
+    ta.addEventListener('input', () => {
+      change(() => { const q = paragraph(id), g = q && C.figure(q); if (g) q.text = `![${C.oneLine(ta.value).replaceAll('](', '] (')}](${g.path})`; });
+      autosize(ta);
+    });
+    ta.addEventListener('blur', () => { if (!rendering) { S.sourceOpen.delete(id); requestRender(); } });
+    el.append(ta);
+  } else if (S.sourceOpen.has(id)) {
     const ta = h('textarea', { class: 'psrc', rows: 1, value: p.text, data: { key: 'src:' + id } });
     ta.addEventListener('input', () => { change(() => { const q = paragraph(id); if (q) q.text = ta.value; }); autosize(ta); });
     // The rendered block above follows once the field is left.
