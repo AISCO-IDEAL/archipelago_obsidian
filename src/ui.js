@@ -982,7 +982,7 @@ function dropRefs(list) {
   for (const s of S.doc.sections) for (const p of s.paragraphs) {
     if (p.needs.some(n => gone.has(n))) p.needs = p.needs.filter(n => !gone.has(n));
   }
-  for (const i of S.doc.unplaced) if (gone.has(i.to)) i.to = '';
+  for (const i of S.doc.unplaced) if (C.tosOf(i).some(x => gone.has(x))) i.to = C.tosOf(i).filter(x => !gone.has(x)).join(',');
 }
 
 /** Islands, blocks and ideas in the selection move; claims move only with their island. */
@@ -1020,7 +1020,7 @@ function addLink(from, to) {
     act(() => {
       C.assignIDs(S.doc);
       const target = paragraph(to)?.cid || section(to)?.sid || '';
-      if (target) note.to = target;
+      if (target && !C.tosOf(note).includes(target)) note.to = [...C.tosOf(note), target].join(',');
     });
     return;
   }
@@ -1036,11 +1036,17 @@ function addLink(from, to) {
   });
 }
 
-function removeNoteLink(id) { const n = idea(id); if (n) act(() => { n.to = ''; }); }
+/** The note's link to one target (the id of a claim or an island on the Map), or all of them. */
+function removeNoteLink(id, dst) {
+  const n = idea(id);
+  if (!n) return;
+  const t = dst ? paragraph(dst)?.cid || section(dst)?.sid : '';
+  act(() => { n.to = t ? C.tosOf(n).filter(x => x !== t).join(',') : ''; });
+}
 function removeNeed(cid, id) { const p = paragraph(id); if (p) act(() => { p.needs = p.needs.filter(n => n !== cid); }); }
 function removeLink(k) {
   const src = paragraph(k.src);
-  if (src) removeNeed(src.cid, k.dst); else removeNoteLink(k.src);
+  if (src) removeNeed(src.cid, k.dst); else removeNoteLink(k.src, k.dst);
   S.selectedLink = null;
 }
 
@@ -1061,9 +1067,10 @@ function links() {
   const sids = new Map();
   for (const s of S.doc.sections) if (!sids.has(s.sid)) sids.set(s.sid, s.id);
   for (const n of S.doc.unplaced) {
-    if (!n.to) continue;
-    const dst = byCid.get(n.to)?.id ?? sids.get(n.to);
-    if (dst) r.push({ src: n.id, dst, hue: NOTE_HUE, backwards: false, note: true });
+    for (const to of C.tosOf(n)) {
+      const dst = byCid.get(to)?.id ?? sids.get(to);
+      if (dst) r.push({ src: n.id, dst, hue: NOTE_HUE, backwards: false, note: true });
+    }
   }
   return r;
 }
@@ -1530,7 +1537,7 @@ function buildMap(main) {
     const w = toWorld(local(e));
     showMenu(e.clientX, e.clientY, [
       { label: 'New Section Here', action: () => addSection(w) },
-      { label: 'New Idea Here', action: () => addIdea(w) },
+      { label: 'New Note Here', action: () => addIdea(w) },
       { label: 'New Block Here', submenu: blockItems(w) },
     ]);
   });
@@ -1730,12 +1737,12 @@ function islandEl(s, i) {
   return el;
 }
 
-/** A claim inside an island, a free-floating figure/table/equation block, or an unplaced idea (para == null).
+/** A claim inside an island, a free-floating figure/table/equation block, or a note (para == null).
  *  Hit layering, top to bottom: link port, resize handles (blocks), card body, island, water. */
 function cardEl(id, text, hueStr, para) {
   const isPara = !!para, isBlock = isPara && C.isBlock(para);
   const el = h('div', { class: 'card ' + (isPara ? (isBlock ? 'block' : 'claim') : 'idea'), data: { id }, style: { '--hue': hueStr } });
-  if (!isPara) el.append(h('div', { class: 'idea-label' }, 'UNPLACED IDEA'));
+  if (!isPara) el.append(h('div', { class: 'idea-label' }, 'NOTE'));
   if (isBlock) el.append(blockThumb(para));
   if (isBlock) el.append(switchEl(id));
   if (isPara && mapPlan) {
@@ -1873,7 +1880,11 @@ function cardMenu(id) {
       for (const q of s.paragraphs) if (q.cid) sub.push({ label: label(q), action: () => addLink(id, q.id) });
     }
     items.push({ label: 'Link to…', submenu: sub });
-    if (note.to) items.push({ label: 'Remove link to ' + note.to, action: () => removeNoteLink(id) });
+    for (const to of C.tosOf(note)) {
+      const q = S.doc.sections.flatMap(s => s.paragraphs).find(x => x.cid === to), sec = S.doc.sections.find(s => s.sid === to);
+      const what = q ? [...(q.claim || q.cid)].slice(0, 40).join('') : sec ? 'section ' + (sec.title || 'Untitled') : to;
+      items.push({ label: 'Remove link to ' + what, action: () => removeNoteLink(id, q ? q.id : sec && sec.id) });
+    }
     items.push({ sep: true });
   }
   if (para && C.isCard(para)) {

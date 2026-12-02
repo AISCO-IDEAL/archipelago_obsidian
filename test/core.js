@@ -208,13 +208,20 @@ console.log('citations placed in the text (markers of claims with a citation)');
     sec.to = sn.sid || 's1';
     C.placeBlocks(dn);
     ok(C.getText(sn, '').includes('{{u2}}'), 'a note that points at a section: in the text of the section');
-    // moved to the text of another heading: it points at a claim of it
-    C.setText(sn, '', C.getText(sn, '').replace('{{u2}}', ''));
+    // a note can point at several: put into the text of another heading it points at a claim of it too, and is cited in both
     C.setText(sn, gn, C.getText(sn, gn) + ' {{u2}}');
     C.placeBlocks(dn, new Set([sn.id + '|' + gn]));
     C.placeBlocks(dn);
-    ok(dn.unplaced.find(n => n.cid === 'u2').to === 'c3' && C.getText(sn, gn).includes('{{u2}}') && !C.getText(sn, '').includes('{{u2}}'), 'a note moved to another text points at a claim of it', [C.getText(sn, ''), C.getText(sn, gn), dn.unplaced.map(n => n.to)]);
+    ok(dn.unplaced.find(n => n.cid === 'u2').to === (sn.sid || 's1') + ',c3' && C.getText(sn, gn).includes('{{u2}}') && C.getText(sn, '').includes('{{u2}}'), 'a note can point at several claims: cited in the text of each', [C.getText(sn, ''), C.getText(sn, gn), dn.unplaced.map(n => n.to)]);
+    ok(C.lostCites(dn, sn, gn, C.getText(sn, gn).replace('{{u2}}', '')).length === 0, 'its marker in one of them is not the last');
+    // taken out of one text: the link into it goes, the other stays
+    C.setText(sn, '', C.getText(sn, '').replace('{{u2}}', ''));
+    C.placeBlocks(dn, new Set([sn.id + '|']));
+    C.placeBlocks(dn);
+    ok(dn.unplaced.find(n => n.cid === 'u2').to === 'c3' && C.getText(sn, gn).includes('{{u2}}') && !C.getText(sn, '').includes('{{u2}}'), 'taken out of one text: the link into it goes, the other stays', [C.getText(sn, ''), C.getText(sn, gn), dn.unplaced.map(n => n.to)]);
     ok(C.lostCites(dn, sn, gn, C.getText(sn, gn).replace('{{u2}}', '')).join() === 'u2', 'the last marker of a note is a lost one');
+    ok(C.check(C.serialize(dn)).length === 0 || !C.check(C.serialize(dn)).some(x => /to=/.test(x)), 'to= with several ids is read and written, and --check knows each');
+    ok(C.serialize(C.parse(C.serialize(dn))).includes('to=c3') && C.noteTargets(dn, dn.unplaced[0]).length === 1, 'noteTargets resolves each id');
     C.removeMarkers(dn, ['u2']);
     ok(!C.getText(sn, gn).includes('{{u2}}'), 'removeMarkers takes the markers of a deleted note away');
   }

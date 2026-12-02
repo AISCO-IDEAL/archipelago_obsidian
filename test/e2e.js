@@ -257,10 +257,22 @@ const getJSON = u => new Promise((res, rej) => http.get(u, r => { let b = ''; r.
     ok(!(await ev('T.para("c7").needs.includes("c3")')), 'and Ctrl+Z removes the link');
     await settle();
     ok(disk() === original, 'file is back to the original');
+    {
+      // a loose note can be linked to several claims
+      const note = await ev('T.card("A user study with designers")');
+      const k1 = await ev('T.card("Parametric CAD kernels")'), k2 = await ev('T.card("Hard constraints, not objectives")');
+      await dragTo({ x: note.r, y: note.y }, { x: k1.x, y: k1.y });
+      await dragTo({ x: note.r, y: note.y }, { x: k2.x, y: k2.y });
+      const tos = await U('S.doc.unplaced.find(n => n.text.startsWith("A user study")).to');
+      ok(tos.split(',').length === 2 && new Set(tos.split(',')).size === 2, 'a note is linked to two claims, one after the other', tos);
+      ok(await ev('T.qa("#noodles .hit").length') === 13, 'both lines are drawn');
+      await key('z', CTRL); await key('z', CTRL); await settle();
+      ok(disk() === original, 'and both go with Ctrl+Z');
+    }
 
     console.log('menus and the template strip');
     await rclick(1100, 820);
-    ok((await ev('T.qa(".menu .item").map(i => i.textContent).join("|")')) === 'New Section Here|New Idea Here|New Block Here▸', 'right-click on the water opens the menu inside the view');
+    ok((await ev('T.qa(".menu .item").map(i => i.textContent).join("|")')) === 'New Section Here|New Note Here|New Block Here▸', 'right-click on the water opens the menu inside the view');
     await shot('03-menu');
     await key('Escape');
     ok(await ev('T.qa(".menu").length') === 0, 'Escape closes it');

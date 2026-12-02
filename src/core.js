@@ -188,21 +188,25 @@
   }
   /** Whether a claim says nothing but its citations. */
   const isPureCite = p => /^[\s,;.]*$/.test(stripCites(p.claim));
-  /** Where a note that is linked (`to`) is in the text: { s, gid } of the heading that its claim is under (or the section, when it
-   *  points at the section), or null. */
-  function noteTarget(d, n) {
-    if (!n.to) return null;
-    for (const s of d.sections) {
-      if (s.sid && s.sid === n.to) return { s, gid: '' };
-      const of = groupOf(s);
-      for (let k = 0; k < s.paragraphs.length; k++) {
-        const p = s.paragraphs[k];
-        if (p.cid !== n.to) continue;
-        if (kind(p) === 'group') return { s, gid: p.id };
-        if (isCard(p)) return { s, gid: of[k] || '' };
+  /** The ids a note points at (`to=c7,c9`: claims, blocks, sections). */
+  const tosOf = n => String(n.to || '').split(',').filter(Boolean);
+  /** Where the claims and sections that a note points at are in the text: [{ id, s, gid }], gid of the heading that the claim is under
+   *  ('' for the section itself). What does not resolve (a block, an id that is gone) is left out. */
+  function noteTargets(d, n) {
+    const r = [];
+    for (const id of tosOf(n)) {
+      outer: for (const s of d.sections) {
+        if (s.sid && s.sid === id) { r.push({ id, s, gid: '' }); break; }
+        const of = groupOf(s);
+        for (let k = 0; k < s.paragraphs.length; k++) {
+          const p = s.paragraphs[k];
+          if (p.cid !== id) continue;
+          if (kind(p) === 'group') { r.push({ id, s, gid: p.id }); break outer; }
+          if (isCard(p)) { r.push({ id, s, gid: of[k] || '' }); break outer; }
+        }
       }
     }
-    return null;
+    return r;
   }
   /** The things a marker can stand for, by id: cid -> { p, s } for a block, { p, s, cite: true } for a claim with a citation, and
    *  { p, s: null, cite: true, note: true } for a note with a citation that is linked to a claim or a section: it is in the paper. */
@@ -213,7 +217,7 @@
       if (isBlock(p)) r.set(p.cid, { p, s });
       else if (isCiteClaim(p)) r.set(p.cid, { p, s, cite: true });
     }
-    for (const n of d.unplaced) if (n.cid && n.to && !r.has(n.cid) && citeKeys(n.text).length && noteTarget(d, n)) r.set(n.cid, { p: n, s: null, cite: true, note: true });
+    for (const n of d.unplaced) if (n.cid && n.to && !r.has(n.cid) && citeKeys(n.text).length && noteTargets(d, n).length) r.set(n.cid, { p: n, s: null, cite: true, note: true });
     return r;
   }
   /** The ids of the blocks a text has markers of, in order, once per marker (`blocks`: from blocksById; without it every marker). */
@@ -308,17 +312,17 @@
         let next = text;
         for (const [cid, it] of blocks) {
           if (it.note) {
-            // a note is cited in the text of the heading its link points at, once
-            const n = it.p, tg = noteTarget(d, n), h = have.get(cid) || 0, e = tg && tg.s === s && tg.gid === (gid || '') ? 1 : 0;
+            // a note is cited in the text of each heading that a link of it points at, once
+            const n = it.p, mine = noteTargets(d, n).filter(t => t.s === s && t.gid === (gid || '')), h = have.get(cid) || 0, e = mine.length ? 1 : 0;
             if (h === e) continue;
             changed = true;
             if (fromText && h > e) {
-              const q = e ? null : claims.find(c => c.cid);
+              const q = e ? null : claims.find(c => c.cid), add = id => { n.to = [...tosOf(n), id].join(','); };
               if (e) next = dropMarker(next, cid);                // one marker too many where it is cited already
-              else if (q) n.to = q.cid;                           // put into the text of another claim's heading: it points at that claim
-              else if (!gid && s.sid) n.to = s.sid;               // into the text of a section that has no claim: it points at the section
+              else if (q) add(q.cid);                             // put into the text of another claim's heading: it points at that claim too
+              else if (!gid && s.sid) add(s.sid);                 // into the text of a section that has no claim: it points at the section
               else next = dropMarker(next, cid);                  // a subsection without a claim has nothing to point at
-            } else if (fromText) n.to = '';                       // taken out of the text: no link, no longer in the paper
+            } else if (fromText) n.to = tosOf(n).filter(id => !mine.some(t => t.id === id)).join(',');   // taken out of this text: the links into it go
             else if (h < e) next = (trimmed(next) ? next + '\n\n' : '') + markerOf(cid);
             else next = dropMarker(next, cid);
             continue;
@@ -1088,7 +1092,7 @@
     for (const n of d.unplaced) {
       const what = `note ${n.cid ? n.cid + ' ' : ''}${quote(n.text)}`;
       id(n.cid, what, 'u');
-      if (n.to && !targets.has(n.to)) r.push(`${what}: to= unknown section or claim id ${n.to}`);
+      for (const t of tosOf(n)) if (!targets.has(t)) r.push(`${what}: to= unknown section or claim id ${t}`);
     }
     for (const l of (d.notesLines || []).slice(1)) {
       if (trimmed(l) !== '' && noteItem(l) === null) r.push('notes block: not a `- note` line: ' + trimmed(l));
@@ -1307,13 +1311,13 @@
       const keep = p.needs.filter(x => ids.has(x));
       if (keep.length !== p.needs.length) { n += p.needs.length - keep.length; p.needs = keep; }
     }
-    for (const u of d.unplaced) if (u.to && !ids.has(u.to)) { u.to = ''; n++; }
+    for (const u of d.unplaced) { const keep = tosOf(u).filter(x => ids.has(x)); if (keep.length !== tosOf(u).length) { n += tosOf(u).length - keep.length; u.to = keep.join(','); } }
     return n;
   }
 
   return {
     uid, trimmed, oneLine, eq, newParagraph, newSection, newIdea, newDoc,
-    MARK_RE, markerOf, isV2, blocksById, markersIn, splitMarkers, claimsOf, placeBlocks, lostCites, setCiteKeys, citeKeys, stripCites, isPureCite, isCiteClaim, routedCites, removeMarkers, absorbBlocks, migrate, formatLine,
+    tosOf, noteTargets, MARK_RE, markerOf, isV2, blocksById, markersIn, splitMarkers, claimsOf, placeBlocks, lostCites, setCiteKeys, citeKeys, stripCites, isPureCite, isCiteClaim, routedCites, removeMarkers, absorbBlocks, migrate, formatLine,
     kind, isBlock, isMarker, isCard, isText, textSlot, textIndexes, getText, setText, normalizeText, chunks, groupName, setGroupName, figure, tableRows, equation,
     groupOf, groupAt, endOfGroup, normalizeGroups, numbering, plan, inactiveIds, endGroup, endMarker, level, withLevel, openAt, pathOf, subtreeEnd, shiftLevels, depthBelow, MAX_LEVEL,
     parse, serialize, repair, check, assignIDs, isDocument, isFormatLine,

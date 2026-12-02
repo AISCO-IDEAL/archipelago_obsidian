@@ -491,7 +491,7 @@
     const incoming = new Map(), routed = new Set();   // target id (claim, subsection or section id) -> sources
     const route = (target, from) => { if (!incoming.has(target)) incoming.set(target, []); incoming.get(target).push(sources.get(from)); routed.add(from); };
     for (const s of d.sections) for (const p of s.paragraphs) for (const n of p.needs) if (p.cid && n !== p.cid && sources.has(n)) route(p.cid, n);
-    for (const n of d.unplaced) if (n.to && sources.has(n.cid)) route(n.to, n.cid);
+    for (const n of d.unplaced) if (sources.has(n.cid)) for (const to of C.tosOf(n)) route(to, n.cid);
     const plan = C.plan(d);   // blocks that are switched off are not in the paper (core.js)
     // Format v2: a block is in the paper where its markers stand in the text (core.js), each time with a label of its own
     // (`fig:c12`, then `fig:c12-2`, …). The block itself is no piece of the body.
