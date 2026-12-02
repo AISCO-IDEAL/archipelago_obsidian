@@ -738,6 +738,32 @@ function tableFromText(t) {
   return cols ? rows.map(x => x.concat(Array(cols - x.length).fill(''))) : null;
 }
 
+/** The absolute file paths in a text (`/home/me/x.png`, `~/x`; one with `{a,b}` stands for its folder): [{ a, b, path }]. */
+function pathsIn(text) {
+  const out = [];
+  for (const m of String(text).matchAll(/(^|[\s(;,])((?:~|\/)\/?[^\s;()]*[^\s;(),.:])/g)) {
+    const path = m[2];
+    if (path.length < 3 || /^\/\//.test(path)) continue;
+    out.push({ a: m.index + m[1].length, b: m.index + m[0].length, path });
+  }
+  return out;
+}
+
+/** Show a file in the file manager (its folder, or the nearest folder that exists when it is not there any more). */
+function revealPath(path) {
+  try {
+    const fs = window.require('fs'), os = window.require('os'), pa = window.require('path'), { shell } = window.require('electron');
+    let q = path.replace(/^~(?=\/|$)/, os.homedir());
+    const br = q.indexOf('{');
+    if (br >= 0) q = pa.dirname(q.slice(0, br) + 'x');   // a list of names: the folder they are in
+    for (let c = q; ; c = pa.dirname(c)) {
+      if (fs.existsSync(c)) { if (c === q && fs.statSync(c).isFile()) shell.showItemInFolder(c); else shell.openPath(c); return; }
+      if (pa.dirname(c) === c) break;
+    }
+    setStatus('Not found: ' + path);
+  } catch { setStatus('Could not open the file manager'); }
+}
+
 /** The source (free text, not in the paper) of a block: a small window to read, copy and edit it. */
 function openSource(id) {
   const p0 = paragraph(id);
@@ -746,16 +772,47 @@ function openSource(id) {
   const ta = h('textarea', { class: 'srcta', rows: 4, placeholder: 'Where does this come from? (not in the paper)', value: p0.src || '' });
   const back = h('div', { class: 'srcback' });
   const close = () => { if (!back.isConnected) return; back.remove(); change(() => { const p = paragraph(id); if (p) p.src = C.trimmed(p.src || ''); }); requestRender(); };
-  ta.addEventListener('input', () => change(() => { const p = paragraph(id); if (p) p.src = ta.value; }));
+  // Not being edited, the text is shown with its links (notes, web addresses, file paths) clickable with Ctrl; a click puts the caret in it.
+  const view = h('div', { class: 'srcview' });
+  const paint = () => {
+    const nodes = [];
+    for (const x of Rich.spans(ta.value)) {
+      if (x.link) { nodes.push(h('span', { class: 'srcl', title: 'Ctrl+click to open', data: { link: x.link, url: x.url ? '1' : '' } }, x.t)); continue; }
+      let at = 0;
+      for (const f of pathsIn(x.t)) {
+        if (f.a > at) nodes.push(D.createTextNode(x.t.slice(at, f.a)));
+        nodes.push(h('span', { class: 'srcl', title: 'Ctrl+click: show in the file manager', data: { path: f.path } }, x.t.slice(f.a, f.b)));
+        at = f.b;
+      }
+      if (at < x.t.length) nodes.push(D.createTextNode(x.t.slice(at)));
+    }
+    view.replaceChildren(...nodes);
+  };
+  ta.addEventListener('input', () => { change(() => { const p = paragraph(id); if (p) p.src = ta.value; }); paint(); });
+  ta.addEventListener('blur', paint);
+  ta.addEventListener('mousedown', e => {
+    if (e.button !== 0 || !(e.ctrlKey || e.metaKey) || shadow.activeElement === ta) return;
+    const hit = shadow.elementsFromPoint(e.clientX, e.clientY).find(x => view.contains(x) && x.classList && x.classList.contains('srcl'));
+    if (!hit) return;
+    e.preventDefault();
+    if (hit.dataset.path) revealPath(hit.dataset.path); else openLink({ link: hit.dataset.link, url: !!hit.dataset.url });
+  });
+  ta.addEventListener('click', e => {
+    if (!(e.ctrlKey || e.metaKey) || ta.selectionStart !== ta.selectionEnd) return;
+    const l = linkAtOffset(ta.value, ta.selectionStart), f = pathsIn(ta.value).find(x => ta.selectionStart >= x.a && ta.selectionStart <= x.b);
+    if (l) openLink(l); else if (f) revealPath(f.path);
+  });
   ta.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } });
+  suggestable(ta);
+  paint();
   back.addEventListener('click', e => { e.stopPropagation(); if (e.target === back) close(); });
   back.append(h('div', { class: 'srcbox' },
-    h('div', { class: 'header' }, 'Source (not in the paper)'), ta,
+    h('div', { class: 'header' }, 'Source (not in the paper)'), h('div', { class: 'srcwrap' }, view, ta),
     h('div', { class: 'srcbtns' },
       h('button', { onclick: () => { ta.select(); win().navigator.clipboard.writeText(ta.value); setStatus('Source copied'); } }, 'Copy'),
       h('button', { onclick: close }, 'Done'))));
   rootEl.append(back);
-  ta.focus();
+  if (!ta.value) ta.focus();   // with a text it is shown (links to click); a click edits it
 }
 
 /** A small mark on a block that has a source; a click opens it. */
