@@ -214,17 +214,61 @@
   }
 
   /** A `table` environment as a Markdown table with its caption line: { md, label } or null (no tabular, or a cell that is not plain). */
-  function tableEnvMd(env, old) {
+  function tableEnvMd(env, old, plain) {
     const cells = tabularCells(env);
     if (!cells || !cells.length) return null;
-    const n = Math.max(...cells.map(r => r.length)), cap = argOf(env, 'caption'), lab = /\\label\{([^}]*)\}/.exec(env);
+    const co = /\\captionof\s*\{table\}\s*(?=\{)/.exec(env), cg = co ? group(env, co.index + co[0].length) : null;
+    const n = Math.max(...cells.map(r => r.length)), cap = cg ? cg[0] : argOf(env, 'caption'), lab = /\\label\{([^}]*)\}/.exec(env);
     let rows;
     try { rows = cells.map(r => r.map(c => inlineChecked(c, old || ''))); } catch { return null; }
+    if (plain && rows.some(r => r.some(c => c.includes('{=latex}')))) return null;   // a cell that Markdown cannot say: the table stays LaTeX
     const md = r => '| ' + Array.from({ length: n }, (_, k) => (r[k] || '').replace(/\|/g, '/').replace(/\n/g, ' ')).join(' | ') + ' |';
     const rule = '|' + Array.from({ length: n }, (_, k) => ({ c: ':---:', r: '---:', l: '---' }[cells.aligns[k] || 'l'])).join('|') + '|';
     const lines = [md(rows[0]), rule, ...rows.slice(1).map(md)];
     if (cap !== null) lines.push('Table: ' + inlineChecked(cap, ''));
-    return { md: lines.join('\n'), label: lab ? lab[1] : '' };
+    const size = /\\(footnotesize|small)\b/.exec(env);
+    return { md: lines.join('\n'), label: lab ? lab[1] : '', tab: size ? size[1] : '' };
+  }
+
+  /** The placeholders `APGTBL<n>Q` of `tables` ({ md, label, tab }) in the texts of `d` become Markdown tables, and these blocks with a
+   *  claim each (as typed in Prose). Returns the blocks made: [{ p }]; a block takes the `tab` of its table. */
+  function absorbTables(d, tables) {
+    const made = [];
+    for (const s of d.sections) for (const gid of C.headingsOf(s)) {
+      const v = C.getText(s, gid);
+      if (!/APGTBL\d+Q/.test(v)) continue;
+      const rr = C.absorbBlocks(d, s, gid, v.replace(/APGTBL(\d+)Q/g, (all, i) => tables[+i].md), 'table');
+      C.setText(s, gid, rr.text);
+      made.push(...rr.made);
+    }
+    for (const m of made) { const t = tables.find(x => x.md === m.p.text); if (t && t.tab) m.p.tab = t.tab; }
+    return made;
+  }
+
+  /** The tables that are raw LaTeX in the document (a ```{=latex} block with a tabular, a `table` or a `minipage` with \captionof{table}):
+   *  Markdown tables and blocks of the document. Returns { made: [{ p, label }], at }: where the raw blocks were is where the markers stand. */
+  function rawTablesToBlocks(d, only) {
+    const tables = [];
+    for (const s of d.sections) for (const gid of C.headingsOf(s)) {
+      if (gid && !s.paragraphs.some(p => p.id === gid)) continue;
+      const v = C.getText(s, gid);
+      const w = v.replace(/```\{=latex\}\n([^]*?)\n```/g, (all, tex) => {
+        if (!/\\begin\{(?:table\*?|minipage)\}/.test(tex)) return all;
+        const t = tableEnvMd(tex, '', true);
+        if (!t || (only && !only(t.label))) return all;
+        tables.push(t);
+        return 'APGTBL' + (tables.length - 1) + 'Q';
+      });
+      if (w !== v) C.setText(s, gid, w);
+    }
+    const made = absorbTables(d, tables);
+    for (const m of made) {
+      const t = tables.find(x => x.md === m.p.text); m.label = t ? t.label : '';
+      if (!m.label) continue;
+      const re = new RegExp('(?<![\\w:.-])' + m.label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\w:.-])', 'g');
+      for (const s of d.sections) for (const q of s.paragraphs) { q.text = q.text.replace(re, 'tab:' + m.p.cid); q.claim = q.claim.replace(re, 'tab:' + m.p.cid); }
+    }
+    return { made };
   }
 
   /** The Markdown paragraphs of the LaTeX of one prose piece. Each one is checked by exporting it again; one that does not come
@@ -247,7 +291,7 @@
       if (env) {
         const e = envEnd(lines, k, env[1].replace('*', '\\*'));
         const chunk = lines.slice(k, e < 0 ? lines.length : e + 1);
-        if (tables && /^table\*?$/.test(env[1]) && e >= 0) {
+        if (tables && e >= 0 && (/^table\*?$/.test(env[1]) || (env[1] === 'minipage' && /\\captionof\s*\{table\}/.test(chunk.join('\n'))))) {
           // a table of its own in the .tex becomes a Markdown table (and a block of the document: see importTex)
           const tab = tableEnvMd(chunk.join('\n'), old);
           if (tab) { endPara(); paras.push('APGTBL' + tables.length + 'Q'); tables.push(tab); k = e + 1; continue; }
@@ -303,10 +347,10 @@
     if (!m) return null;
     let i = m.index + m[0].length;
     const skipWs = () => { while (i < body.length && /\s/.test(body[i])) i++; };
-    const group = (o, c) => { skipWs(); if (body[i] !== o) return false; let d = 0; for (; i < body.length; i++) { if (body[i] === '\\') { i++; continue; } if (body[i] === o) d++; else if (body[i] === c && --d === 0) { i++; return true; } } return true; };
-    group('[', ']');
+    const skipGroup = (o, c) => { skipWs(); if (body[i] !== o) return false; let d = 0; for (; i < body.length; i++) { if (body[i] === '\\') { i++; continue; } if (body[i] === o) d++; else if (body[i] === c && --d === 0) { i++; return true; } } return true; };
+    skipGroup('[', ']');
     let spec = '';
-    for (let k = m[1] === 'tabular' ? 1 : 2; k > 0; k--) { const a = i; group('{', '}'); spec = body.slice(a, i); }
+    for (let k = m[1] === 'tabular' ? 1 : 2; k > 0; k--) { const a = i; skipGroup('{', '}'); spec = body.slice(a, i); }
     const end = body.indexOf('\\end{' + m[1] + '}', i);
     let t = body.slice(i, end < 0 ? body.length : end).replace(/(^|[^\\])%[^\n]*/g, '$1');
     t = t.replace(/\\(?:hline|toprule|midrule|bottomrule)\b/g, '').replace(/\\(?:cline|cmidrule)\s*(?:\([^)]*\))?\s*\{[^}]*\}/g, '').replace(/\\addlinespace(?:\[[^\]]*\])?/g, '');
@@ -326,8 +370,8 @@
     }
     push();
     const out = rows.map(r => r.flatMap(c => {
-      const mc = /^\\multicolumn\s*\{(\d+)\}\s*\{[^}]*\}\s*\{([^]*)\}$/.exec(c);
-      return mc ? [mc[2].trim(), ...Array(Math.max(0, +mc[1] - 1)).fill('')] : [c];
+      const mc = /^\\multicolumn\s*\{(\d+)\}\s*(?=\{)/.exec(c), g1 = mc ? group(c, mc[0].length) : null, g2 = g1 ? group(c, g1[1] + (/^\s*/.exec(c.slice(g1[1]))[0].length)) : null;
+      return g2 ? [g2[0].trim(), ...Array(Math.max(0, +mc[1] - 1)).fill('')] : [c];
     })).filter(r => r.some(c => c !== ''));
     // the alignment of the columns (what is left of the spec without its braces, bars and @{…})
     out.aligns = [...spec.replace(/^\s*\{|\}\s*$/g, '').replace(/[@!<>]\{[^}]*\}/g, '').replace(/\{[^}]*\}/g, '').replace(/[^lcrpmbXS]/g, '')].map(ch => (ch === 'c' ? 'c' : ch === 'r' || ch === 'S' ? 'r' : 'l'));
@@ -548,15 +592,7 @@
     for (const s of d.sections) { if (drop.size) s.paragraphs = s.paragraphs.filter(p => !drop.has(p)); C.normalizeGroups(s); }
     // a table that is new in the .tex becomes a block (linked to a claim of its text); what refers to its label follows its new key
     if (v2 && newTables.length) {
-      // the placeholder of each table becomes its Markdown in the text of its heading, which makes a block of it, with a claim (as typed in Prose)
-      const made = [];
-      for (const s of d.sections) for (const gid of C.headingsOf(s)) {
-        const v = C.getText(s, gid);
-        if (!/APGTBL\d+Q/.test(v)) continue;
-        const rr = C.absorbBlocks(d, s, gid, v.replace(/APGTBL(\d+)Q/g, (all, i) => newTables[+i].md), 'table');
-        C.setText(s, gid, rr.text);
-        made.push(...rr.made);
-      }
+      const made = absorbTables(d, newTables);
       for (const m of made) {
         const t = newTables.find(x => x.md === m.p.text && x.label);
         if (!t) continue;
@@ -590,5 +626,5 @@
     return back && same(back.head, T.head) && same(back.tail, T.tail) ? text : null;
   }
 
-  return { tabularCells, norm, split, inlineMd, inlineChecked, blocksMd, importTex, templateFrom };
+  return { rawTablesToBlocks, tabularCells, norm, split, inlineMd, inlineChecked, blocksMd, importTex, templateFrom };
 });
