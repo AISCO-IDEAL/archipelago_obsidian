@@ -1604,7 +1604,7 @@ function buildMap(main) {
     e.preventDefault();
     const w = toWorld(local(e));
     const files = [...e.dataTransfer.files].filter(f => ['png', 'jpg', 'jpeg', 'gif', 'tiff', 'tif', 'svg', 'webp', 'bmp'].includes(ext(f.name)));
-    if (files.length) host.importImages(files).then(rs => rs.forEach((r, k) => addFigureRef(r, { x: w.x + k * 30, y: w.y + k * 30 }, (files[k] && files[k].name) || '')))
+    if (files.length) host.importImages(files).then(rs => rs.forEach((r, k) => addFigureRef(r, { x: w.x + k * 30, y: w.y + k * 30 }, (files[k] && (filePath(files[k]) || files[k].name)) || '')))
       .catch(() => setStatus('Could not add the image'));
   });
 
@@ -2838,6 +2838,12 @@ const IMAGE_TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif
 
 /** The image files on the clipboard (a screenshot, an image copied from a browser or an editor), named the way Obsidian names a
  *  pasted image when they have no name of their own. */
+/** The absolute path of a file that comes from the disk (a drop, a copied file); its name if the shell does not tell. */
+function filePath(f) {
+  try { const p = window.require('electron').webUtils.getPathForFile(f); if (p) return p; } catch { /* older Electron */ }
+  return f.path || '';
+}
+
 function clipboardImages(e) {
   const out = [], stamp = new Date().toISOString().replace(/\D/g, '').slice(0, 14);
   for (const f of [...(e.clipboardData ? e.clipboardData.files : [])]) {
@@ -2845,7 +2851,7 @@ function clipboardImages(e) {
     if (!extn) continue;
     const named = f.name && f.name !== 'image.png' && /\.[A-Za-z0-9]+$/.test(f.name);
     const g = named ? f : new (win().File)([f], `Pasted image ${stamp}${out.length ? '-' + out.length : ''}.${extn}`, { type: f.type });
-    g.srcHint = named ? f.name : '';
+    g.srcHint = filePath(f) || (named ? f.name : '');
     out.push(g);
   }
   return out;
