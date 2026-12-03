@@ -296,12 +296,15 @@
     let changed = false;
     // a marker of a claim that cites no more (the citation was taken out of it) is no marker
     const claimIds = new Set([...d.sections.flatMap(s => s.paragraphs.filter(p => p.cid && !isBlock(p)).map(p => p.cid)), ...d.unplaced.map(n => n.cid).filter(Boolean)]);
+    const looksCite = t => /\[\[[^\]\n|]*\/?@[^\]\n]*\]\]|\[[^\[\]\n]*@[^\[\]\n]*\]/.test(String(t || ''));
+    const mayCite = new Set([...d.sections.flatMap(s => s.paragraphs.filter(p => p.cid && looksCite(p.claim)).map(p => p.cid)), ...d.unplaced.filter(n => n.cid && looksCite(n.text)).map(n => n.cid)]);
     for (const s of d.sections) for (const gid of headingsOf(s)) {
       if (gid && !s.paragraphs.some(p => p.id === gid)) continue;
       const text = getText(s, gid);
       if (!text.includes('{{')) continue;
       let next = text;
-      for (const m of text.matchAll(MARK_RE)) if (claimIds.has(m[1]) && !blocks.has(m[1])) next = dropMarker(next, m[1]);
+      // (one whose literature note is not known yet, as before the app has read the front matter, keeps its marker where it is)
+      for (const m of text.matchAll(MARK_RE)) if (claimIds.has(m[1]) && !blocks.has(m[1]) && !mayCite.has(m[1])) next = dropMarker(next, m[1]);
       if (next !== text) { setText(s, gid, next); changed = true; }
     }
     if (!blocks.size) return changed;

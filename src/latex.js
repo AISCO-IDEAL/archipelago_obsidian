@@ -526,7 +526,11 @@
         if (tex) out.push(tex);
       };
       for (const x of C.splitMarkers(text, blocks)) {
-        if (typeof x === 'string') { run.push(x); continue; }
+        if (typeof x === 'string') {
+          // a marker of a claim whose citation is not known (its literature note was not found): no text of the paper
+          run.push(x.replace(C.MARK_RE, (m, id) => { ctx.warnings.push({ key: id, text: 'A citation whose key is not known (its literature note was not found): ' + m }); return ''; }));
+          continue;
+        }
         const it = blocks.get(x.cid), b = it.p;
         if (it.cite) {
           const said = it.note ? b.text : b.claim, keys = citesIn(said);
