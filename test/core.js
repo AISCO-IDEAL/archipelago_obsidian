@@ -93,5 +93,30 @@ console.log('two island lines');
   ok((C.serialize(C.parse(two)).match(/<!-- island:/g) || []).length === 1, 'and the second line is gone when the document is written');
 }
 
+console.log('done');
+{
+  const L = require('../src/latex.js');
+  const src = '---\ntitle: T\ndone: c7, s3, c99\n---\n' + nested;
+  const d = C.parse(src);
+  ok([...C.doneIds(d)].join() === 'c7,s3,c99' && C.doneIds(C.parse(nested)).size === 0, 'doneIds reads `done:` from the front matter (none: empty)');
+  ok(C.serialize(d) === src, 'a file with done: round-trips byte for byte');
+  ok(C.serialize(C.parse(nested)) === nested, 'a file without done: too');
+  C.setDoneIds(d, ['c10', ...C.doneIds(d)]);
+  ok(C.serialize(d).includes('\ndone: c10, c7, s3\n'), 'setDoneIds sorts and drops ids no longer in the document', C.serialize(d).split('\n')[2]);
+  const tex = L.toLatex(C.parse('---\ntitle: T\n---\n' + nested), { template: '{{body}}' }).tex;
+  ok(L.toLatex(d, { template: '{{body}}' }).tex === tex && C.plan(d).hidden.size === 0, 'done changes nothing in the LaTeX or the plan');
+  C.setDoneIds(d, []);
+  ok(C.serialize(d) === '---\ntitle: T\n---\n' + nested, 'none done: the line goes');
+  const e = C.parse(nested);
+  C.setDoneIds(e, ['s3']);
+  ok(C.serialize(e).startsWith('---\ndone: s3\n---\n') && C.doneIds(C.parse(C.serialize(e))).has('s3'), 'a file without front matter gets one', C.serialize(e).slice(0, 40));
+  const withIdea = nested + (nested.endsWith('\n') ? '' : '\n') + '\n<!-- notes: loose notes on the map, not part of the paper -->\n- an idea <!-- id=u1 pos=0,0 -->\n';
+  const f = C.parse(withIdea);
+  C.setDoneIds(f, ['u1', 'u9']);
+  const g = C.parse(C.serialize(f));
+  ok([...C.doneIds(g)].join() === 'u1' && g.unplaced[0].cid === 'u1', 'an unplaced idea can be done (and an id not there is dropped)', [...C.doneIds(g)].join());
+  ok(C.serialize(g) === C.serialize(f), 'and it round-trips');
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

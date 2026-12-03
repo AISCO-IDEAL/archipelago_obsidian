@@ -251,14 +251,38 @@
   // (so that a plugin that does not know the switch leaves them alone). Of an island that is off, only the claims that a claim
   // of a block that is on is linked to (either depends on the other, `needs`) are shown, each below the claim it is linked to.
 
-  /** The ids (of islands and blocks) that are switched off. */
-  function inactiveIds(d) {
+  /** The ids of a front matter list like `inactive: s4, c10`, as a Set. */
+  function idList(d, key) {
     const fl = d.frontLines || [];
     for (let k = 1; k < fl.length - 1; k++) {
-      const m = fl[k].match(/^inactive:\s*(.*)$/);
+      const m = fl[k].match(new RegExp('^' + key + ':\\s*(.*)$'));
       if (m) return new Set(m[1].replace(/^(["'])(.*)\1$/, '$2').split(/[\s,]+/).filter(Boolean));
     }
     return new Set();
+  }
+
+  /** The ids (of islands and blocks) that are switched off. */
+  function inactiveIds(d) { return idList(d, 'inactive'); }
+
+  // ---- what is done ----
+  // A claim, island, subsection, block or unplaced idea can be marked done (crossed off): the Map and Prose draw it faded, nothing else
+  // changes (it stays in the paper). The ids are in the front matter like the switches, `done: c3, s2`.
+
+  /** The ids (of claims, islands, subsections, blocks and unplaced ideas) that are marked done. */
+  function doneIds(d) { return idList(d, 'done'); }
+
+  /** Write the ids that are done: ids no longer in the document are dropped, none removes the line. */
+  function setDoneIds(d, ids) {
+    const live = new Set([...d.sections.map(s => s.sid), ...d.sections.flatMap(s => s.paragraphs.map(p => p.cid)), ...d.unplaced.map(u => u.cid)]);
+    const v = [...ids].filter(x => x && live.has(x)).sort().join(', ');
+    if (!d.frontLines) {
+      if (!v) return;
+      d.frontLines = ['---', '---'];
+      d.origTitle = ''; d.origThesis = '';   // serialize writes title and thesis into it, as they differ from these
+    }
+    const fl = d.frontLines.slice(), k = fl.findIndex((l, i) => i >= 1 && i < fl.length - 1 && /^done:/.test(l));
+    if (k >= 0) { if (v) fl[k] = 'done: ' + v; else fl.splice(k, 1); } else if (v) fl.splice(fl.length - 1, 0, 'done: ' + v);
+    d.frontLines = fl;
   }
 
   /** What the paper shows. Returns { off (ids), secOff (ids of the islands that are off), hidden (ids of the paragraphs that are
@@ -1012,7 +1036,7 @@
   return {
     uid, trimmed, oneLine, eq, newParagraph, newSection, newIdea, newDoc,
     kind, isBlock, isMarker, isCard, isText, textSlot, textIndexes, getText, setText, normalizeText, chunks, groupName, setGroupName, figure, tableRows, equation,
-    groupOf, groupAt, endOfGroup, normalizeGroups, numbering, plan, inactiveIds, endGroup, endMarker, level, withLevel, openAt, pathOf, subtreeEnd, shiftLevels, depthBelow, MAX_LEVEL,
+    groupOf, groupAt, endOfGroup, normalizeGroups, numbering, plan, inactiveIds, doneIds, setDoneIds, endGroup, endMarker, level, withLevel, openAt, pathOf, subtreeEnd, shiftLevels, depthBelow, MAX_LEVEL,
     parse, serialize, repair, check, assignIDs, isDocument, isFormatLine,
     lcsPairs, merge3Lines, mergeDocs, closestBase, joinSegments, renameIds, idsIn, dropDangling, fixDuplicateIds, fenceAfter,
   };

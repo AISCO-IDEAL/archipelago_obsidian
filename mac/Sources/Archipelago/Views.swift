@@ -123,6 +123,8 @@ struct MarginNote: View {
     @Binding var p: Paragraph
     let hue: Color
     let deps: [String: (UUID, Int)]
+    /// Done: faded and struck through.
+    var ghost = false
     @Binding var highlight: UUID?
     let jump: (UUID) -> Void
     @StateVar private var hover = false
@@ -133,6 +135,7 @@ struct MarginNote: View {
                 .textFieldStyle(.plain)
                 .font(.system(size: 11))
                 .foregroundStyle(hue.opacity(0.8))
+                .strikethrough(ghost)
                 .multilineTextAlignment(.trailing)
             if !p.needs.isEmpty {
                 HStack(spacing: 5) {
@@ -152,6 +155,7 @@ struct MarginNote: View {
         // Leaves room for the group rail at the far left of the margin.
         .frame(width: ProseView.margin - 16, alignment: .trailing)
         .padding(.leading, 16)
+        .opacity(ghost ? Ghost.prose : 1)
         .onHover { hover = $0 }
     }
 }

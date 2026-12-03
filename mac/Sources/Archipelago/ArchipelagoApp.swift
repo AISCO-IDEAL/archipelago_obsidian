@@ -215,6 +215,38 @@ typealias StateVar = SwiftUI.State
     ok(!st.exporter.tex.contains("Formulation"), "an island that is off is not in the LaTeX")
     st.toggle(st.doc.sections[0].id)
     ok(st.exporter.front("inactive").isEmpty, "switch it on again")
+    // done (front matter `done:`): a ghost on the map, nothing changes in the paper
+    st = fresh()
+    st.exporter.makeTex()
+    let texBefore = st.exporter.tex
+    st.toggleDone([id(st, "c7")])
+    ok(st.exporter.front("done") == "c7" && st.isDone(id(st, "c7")) && st.ghosts == [id(st, "c7")], "mark a claim done: kept as done: c7")
+    st.exporter.makeTex()
+    ok(st.exporter.tex == texBefore, "done changes nothing in the LaTeX")
+    ok(roundtrip(st) && Markdown.parse(Markdown.serialize(st.doc)).frontLines?.contains("done: c7") == true, "done: the file reads back the same")
+    st.toggleDone([id(st, "c7")])
+    ok(st.exporter.front("done").isEmpty && st.ghosts.isEmpty, "mark it not done again")
+    st.undo()
+    ok(st.exporter.front("done") == "c7", "Undo brings the mark back")
+    st.toggleDone([st.doc.sections[0].id])
+    ok(st.ghosts.contains(id(st, "c1")) && st.ghosts.contains(heading(st, "Projection step")!), "an island that is done fades with everything in it")
+    st.toggle(st.doc.sections[0].id)
+    ok(st.exporter.front("done").contains("s3") && st.exporter.front("inactive") == "s3" && !st.isOn(st.doc.sections[0].id) && st.isDone(st.doc.sections[0].id), "done and inactive on the same island")
+    st = fresh()
+    st.toggleDone([heading(st, "Formulation")!])
+    let fcid = st.paragraph(heading(st, "Formulation")!)?.cid ?? ""
+    ok(fcid.hasPrefix("c") && st.exporter.front("done") == fcid && Markdown.serialize(st.doc).contains("<!-- subsection: | id=\(fcid) -->") && roundtrip(st),
+       "a subsection without a claim gets the next free id when marked done (\(fcid))")
+    ok(st.ghosts.contains(id(st, "c1")) && st.ghosts.contains(id(st, "c10")), "and what is nested in it fades with it")
+    st = fresh()
+    st.addIdea(at: CGPoint(x: 0, y: 0))
+    let idea = st.doc.unplaced.last
+    st.selection = [id(st, "c1"), id(st, "c10"), idea?.id ?? UUID()]
+    st.toggleDone(st.selection)
+    let ucid = idea?.cid ?? ""
+    ok(ucid.hasPrefix("u") && st.exporter.front("done") == ["c1", "c10", ucid].sorted().joined(separator: ", ") && st.isDone(idea!.id) && st.ghosts.contains(idea!.id),
+       "a selection is marked done at once, an unplaced idea too (\(ucid))")
+    ok(roundtrip(st) && Markdown.parse(Markdown.serialize(st.doc)).unplaced.last?.cid == ucid, "a done idea: the file reads back the same")
     // images pasted into Prose: a file in figures/, a figure block in the heading that has the focus
     st = fresh()
     let tmp = FileManager.default.temporaryDirectory.appending(path: "apg-ops-\(UUID().uuidString)")

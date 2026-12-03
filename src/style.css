@@ -345,6 +345,23 @@ button { cursor: default; box-shadow: none; }
 .mnote .pulled-from { font-size: 9px; font-weight: 600; letter-spacing: 0.4px; color: var(--tertiary); }
 .prow.pulled .hl { background: rgba(var(--hue), 0.05); }
 
+/* done (front matter `done:`): a ghost on the Map, dashed, no shadow; the pointer brings it back up. Wins over off. */
+.bdone { flex: none; width: 16px; height: 16px; margin-left: auto; padding: 0; border: 1px solid var(--tertiary); border-radius: 50%; background: none;
+  color: var(--tertiary); font-size: 10px; line-height: 14px; text-align: center; cursor: pointer; opacity: 0; transition: opacity 0.12s; }
+.island:hover > .head .bdone, .card:hover > .bdone { opacity: 0.75; }
+.island .head .bdone:hover, .card .bdone:hover { opacity: 1; }
+.bdone.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.island .head .bdone + .bsw { margin-left: 6px; }
+.card .bdone { position: absolute; top: 4px; right: 5px; margin: 0; z-index: 2; }
+.card.block .bdone { right: 36px; }
+.region .gtools button.bdone { width: 16px; height: 16px; margin: 2px; line-height: 14px; font-size: 10px; border-radius: 50%; border: 1px solid var(--tertiary); color: var(--tertiary); opacity: 1; }
+.region .gtools button.bdone.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.island.done, .card.done, .card.done.lit { opacity: 0.2; border-style: dashed; box-shadow: none; }
+.island.done:hover, .card.done:hover { opacity: 0.6; }
+.region.done { opacity: 0.4; outline: 1px dashed var(--hairline); }
+.mnote.done { opacity: 0.35; }
+.mnote.done .cview, .mnote.done textarea { text-decoration: line-through; }
+
 /* the claims of a heading, a list beside its one text */
 .mcol { flex: none; display: flex; flex-direction: column; gap: 10px; min-width: 216px; }
 .prow.rgrow { padding-bottom: 14px; }

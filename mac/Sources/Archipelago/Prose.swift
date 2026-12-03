@@ -8,7 +8,7 @@ struct ProseView: View {
     static let margin: CGFloat = 200, gutter: CGFloat = 22
 
     var body: some View {
-        let plan = store.plan
+        let plan = store.plan, ghosts = store.ghosts
         // cid -> (paragraph, section index), for dependency dots.
         var deps: [String: (UUID, Int)] = [:]
         for (i, s) in store.doc.sections.enumerated() { for p in s.paragraphs where !p.cid.isEmpty { deps[p.cid] = (p.id, i) } }
@@ -25,7 +25,7 @@ struct ProseView: View {
                     .padding(.leading, Self.margin + Self.gutter).padding(.bottom, 24)
                     ForEach(Array(store.doc.sections.enumerated()), id: \.element.id) { i, s in
                         if !plan.sectionsOff.contains(s.id) {
-                            SectionProse(store: store, si: i, plan: plan, deps: deps, highlight: $highlight) { id in
+                            SectionProse(store: store, si: i, plan: plan, deps: deps, ghosts: ghosts, highlight: $highlight) { id in
                                 withAnimation { proxy.scrollTo(id, anchor: .center) }
                             }
                         }
@@ -53,6 +53,8 @@ struct SectionProse: View {
     let si: Int
     let plan: PaperPlan
     let deps: [String: (UUID, Int)]
+    /// What is done (or in what is done): drawn faded and struck through.
+    var ghosts: Set<UUID> = []
     @Binding var highlight: UUID?
     let jump: (UUID) -> Void
 
@@ -67,7 +69,7 @@ struct SectionProse: View {
                 let claims = mine.map { s.paragraphs[$0] }.filter(\.isCard)
                 let blocks = mine.map { s.paragraphs[$0] }.filter(\.isBlock)
                 if let heading {
-                    SubsectionHeading(store: store, sid: s.id, p: heading, number: plan.headingNumber[heading.id] ?? "", hue: hue)
+                    SubsectionHeading(store: store, sid: s.id, p: heading, number: plan.headingNumber[heading.id] ?? "", hue: hue, ghost: ghosts.contains(heading.id))
                         .padding(.leading, CGFloat(level - 2) * 14)
                         .id(heading.id)
                 } else {
@@ -75,7 +77,9 @@ struct SectionProse: View {
                         RoundedRectangle(cornerRadius: 2).fill(hue).frame(width: 3, height: 20)
                         Text(plan.sectionNumber[s.id] ?? "").foregroundStyle(.secondary)
                         TextField("Section title", text: $store.doc.sections[si].title).textFieldStyle(.plain)
+                            .strikethrough(ghosts.contains(s.id))
                     }
+                    .opacity(ghosts.contains(s.id) ? Ghost.prose : 1)
                     .font(Paper.serif(17, .semibold))
                     .padding(.leading, ProseView.margin + ProseView.gutter - 14)
                     .padding(.top, 26).padding(.bottom, 8)
@@ -85,7 +89,7 @@ struct SectionProse: View {
                     VStack(alignment: .trailing, spacing: 14) {
                         ForEach(claims) { c in
                             if let k = store.doc.sections[si].paragraphs.firstIndex(where: { $0.id == c.id }) {
-                                MarginNote(p: $store.doc.sections[si].paragraphs[k], hue: hue, deps: deps, highlight: $highlight, jump: jump)
+                                MarginNote(p: $store.doc.sections[si].paragraphs[k], hue: hue, deps: deps, ghost: ghosts.contains(c.id), highlight: $highlight, jump: jump)
                                     .id(c.id)
                                 ForEach(plan.pulled[c.id] ?? [], id: \.self) { q in
                                     if let qp = store.paragraph(q) {
@@ -114,7 +118,8 @@ struct SectionProse: View {
                             }
                         ForEach(blocks) { b in
                             if let k = store.doc.sections[si].paragraphs.firstIndex(where: { $0.id == b.id }) {
-                                ProseBlock(store: store, sectionID: s.id, p: $store.doc.sections[si].paragraphs[k]).id(b.id)
+                                ProseBlock(store: store, sectionID: s.id, p: $store.doc.sections[si].paragraphs[k])
+                                    .opacity(ghosts.contains(b.id) ? Ghost.prose : 1).id(b.id)
                             }
                         }
                     }
@@ -133,6 +138,7 @@ struct SubsectionHeading: View {
     let p: Paragraph
     let number: String
     let hue: Color
+    var ghost = false
 
     var body: some View {
         let name = Binding(get: { store.paragraph(p.id)?.groupName ?? "" },
@@ -146,7 +152,7 @@ struct SubsectionHeading: View {
             RoundedRectangle(cornerRadius: 1).fill(hue.opacity(0.8)).frame(width: 2, height: 15)
                 .padding(.leading, 0.5).padding(.trailing, 10.5)
             Text(number).foregroundStyle(.secondary).padding(.trailing, 8)
-            TextField("Subsection title", text: name).textFieldStyle(.plain)
+            TextField("Subsection title", text: name).textFieldStyle(.plain).strikethrough(ghost).opacity(ghost ? Ghost.prose : 1)
             Menu {
                 Button("Add Subsection Inside") { store.addSubsection(to: sid, under: p.id) }
                 Button("Remove Heading, Keep Contents") { store.ungroup(p.id) }

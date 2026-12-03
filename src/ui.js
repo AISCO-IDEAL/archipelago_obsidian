@@ -1523,8 +1523,73 @@ function switchEl(id) {
   return b;
 }
 
+// ---- done: crossed off on the Map (front matter `done: c3, s2`), the paper does not change ----
+
+let mapDone = new Set();   // what looks done on the Map (doneSet), made at every render of the Map
+
+/** The id the front matter keeps a done item under: the island's `s…`, the claim's, subsection's or block's `c…`, the idea's `u…`. */
+function doneKey(id, create) {
+  if (create) C.assignIDs(S.doc);
+  const s = section(id), p = paragraph(id), n = idea(id);
+  if (s) return s.sid;
+  if (n) return n.cid || '';
+  // a subsection without a claim has no id yet: give it the next free `c…`
+  if (create && p && !p.cid && C.kind(p) === 'group') {
+    const used = new Set([...S.doc.sections.flatMap(x => x.paragraphs.map(q => q.cid)), ...S.doc.unplaced.map(u => u.cid)]);
+    let k = 1;
+    while (used.has('c' + k)) k += 1;
+    p.cid = 'c' + k;
+  }
+  return p ? p.cid || '' : '';
+}
+const isDone = id => { const k = doneKey(id); return !!k && C.doneIds(S.doc).has(k); };
+
+/** The ids (of islands, subsections, cards, ideas) that look done: marked done, or inside an island or subsection that is. */
+function doneSet() {
+  const keys = C.doneIds(S.doc), out = new Set();
+  for (const s of S.doc.sections) {
+    const all = !!s.sid && keys.has(s.sid), path = C.pathOf(s);
+    if (all) out.add(s.id);
+    s.paragraphs.forEach((p, k) => {
+      if (all || (p.cid && keys.has(p.cid)) || path[k].some(g => out.has(g))) out.add(p.id);
+    });
+  }
+  for (const n of S.doc.unplaced) if (n.cid && keys.has(n.cid)) out.add(n.id);
+  return out;
+}
+
+/** Mark items done, or not done. */
+function setDone(ids, on) {
+  act(() => {
+    const done = C.doneIds(S.doc);
+    for (const id of ids) {
+      const k = doneKey(id, true);
+      if (k && on) done.add(k); else if (k) done.delete(k);
+    }
+    C.setDoneIds(S.doc, done);   // drops ids that are not there any more
+  });
+}
+const canBeDone = id => !!(section(id) || paragraph(id) || idea(id));
+/** Done if any of them is not, else not done. */
+const toggleDone = ids => { ids = ids.filter(canBeDone); if (ids.length) setDone(ids, !ids.every(isDone)); };
+
+/** The done button of an island, subsection, card or idea: a check in a circle, shown on hover. */
+function doneEl(id) {
+  const on = isDone(id);
+  const b = h('button', { class: 'bdone' + (on ? ' on' : ''),
+    title: on ? 'Done. Click to mark it not done (Mod+Enter).' : 'Mark done: it fades on the Map, the paper does not change (Mod+Enter).' }, '✓');
+  b.addEventListener('click', e => { e.stopPropagation(); setDone([id], !on); });
+  b.addEventListener('dblclick', e => e.stopPropagation());
+  return b;
+}
+const doneItem = id => {
+  const ids = (S.selection.has(id) ? [...S.selection] : [id]).filter(canBeDone);
+  return { label: ids.length && ids.every(isDone) ? 'Mark not done' : 'Mark done', action: () => toggleDone(ids) };
+};
+
 function renderMap(main) {
   mapPlan = C.plan(S.doc);
+  mapDone = doneSet();
   if (!mapEl || !mapEl.isConnected) buildMap(main);
   cardEls.clear(); islandEls.clear(); regionEls.clear();
   worldA.replaceChildren(...S.doc.sections.map((s, i) => islandEl(s, i)));
@@ -1557,12 +1622,18 @@ function islandEl(s, i) {
   } else {
     head.append(h('div', { class: 'title', title: 'Double-click to rename' }, s.title || 'Untitled'));
   }
-  head.append(switchEl(id));
+  head.append(doneEl(id), switchEl(id));
   if (mapPlan && mapPlan.secOff.has(id)) el.classList.add('off');
+  if (mapDone.has(id)) el.classList.add('done');
   el.append(head);
+  el.addEventListener('contextmenu', e => {
+    if (isTextTarget(e.target)) return;
+    e.preventDefault(); e.stopPropagation();
+    showMenu(e.clientX, e.clientY, [{ label: 'Rename Section', action: () => { S.editingTitle = id; requestRender(); } }, doneItem(id)]);
+  });
   for (const p of s.paragraphs) {
     if (C.kind(p) !== 'group') continue;
-    const gid = p.id, region = h('div', { class: 'region', style: { '--level': C.level(p) } });
+    const gid = p.id, region = h('div', { class: 'region' + (mapDone.has(gid) ? ' done' : ''), style: { '--level': C.level(p) } });
     if (S.editingGroup === gid) {
       const inp = h('input', { value: C.groupName(p), placeholder: 'Group name', data: { key: 'group:' + gid, autofocus: '' } });
       const commit = () => {
@@ -1583,6 +1654,7 @@ function islandEl(s, i) {
         e.preventDefault(); e.stopPropagation();
         showMenu(e.clientX, e.clientY, [
           { label: 'Rename Subsection', action: () => { S.editingGroup = gid; requestRender(); } },
+          doneItem(gid),
           { label: 'Remove Subsection (keep contents)', action: () => ungroup(gid) },
           { label: 'Delete Subsection with Contents', danger: true, action: () => deleteSubsection(gid) },
         ]);
@@ -1592,6 +1664,7 @@ function islandEl(s, i) {
     if (S.editingGroup !== gid) {
       const lvl = C.level(p);
       region.append(h('div', { class: 'gtools' },
+        doneEl(gid),
         h('button', { title: 'Add a claim to this subsection', onclick: () => addClaimIn(id, gid) }, '+'),
         lvl < C.MAX_LEVEL && h('button', { title: 'Add a subsection inside this one', onclick: () => addSubsection(id, null, gid) }, '⊞')));
     }
@@ -1643,6 +1716,8 @@ function cardEl(id, text, hueStr, para) {
   if (!isPara) el.append(h('div', { class: 'idea-label' }, 'UNPLACED IDEA'));
   if (isBlock) el.append(blockThumb(para));
   if (isBlock) el.append(switchEl(id));
+  el.append(doneEl(id));
+  if (mapDone.has(id)) el.classList.add('done');
   if (isPara && mapPlan) {
     if (mapPlan.hidden.has(id)) el.classList.add('off');
     for (const list of mapPlan.pulled.values()) if (list.includes(para)) { el.classList.add('pulled'); el.title = 'Its block is off. It is in the paper below the claim that needs it.'; }
@@ -1786,6 +1861,7 @@ function cardMenu(id) {
     items.push({ label: 'Expand into Subsection', disabled: !!deepest, action: () => expandClaim(id) });
   }
   if ((para && !C.isBlock(para) && !C.isMarker(para)) || note) items.push({ label: 'Text Style', submenu: styleItems((k, a) => styleClaim(id, k, a)) });
+  if (para || note) items.push(doneItem(id));
   items.push({ label: 'Edit Claim', action: () => setEditing(id) }, { label: 'Delete', danger: true, action: () => deleteOne(id) });
   return items;
 }
@@ -1955,7 +2031,10 @@ function paintNoodles(fr) {
     const selected = !!S.selectedLink && S.selectedLink.src === l.src && S.selectedLink.dst === l.dst;
     const hv = S.hovered, lit = selected || hv === null || hv === l.src || hv === l.dst;
     const w = (selected ? 5 : hv !== null && lit ? 4 : 3) * (l.note ? 0.5 : 1);
-    const color = `rgba(${l.hue}, ${lit ? (hv === null && !selected ? 0.7 : 0.95) : 0.15})`;
+    let alpha = lit ? (hv === null && !selected ? 0.7 : 0.95) : 0.15;
+    // a link that touches a done item fades with it
+    if (mapDone.has(l.src) || mapDone.has(l.dst)) alpha = selected || hv === l.src || hv === l.dst ? 0.5 : 0.2;
+    const color = `rgba(${l.hue}, ${alpha})`;
     if (selected) out.push(sv('path', { d, fill: 'none', stroke: `rgba(${l.hue}, 0.25)`, 'stroke-width': w + 10, 'stroke-linecap': 'round' }));
     out.push(sv('path', { d, fill: 'none', stroke: color, 'stroke-width': w, 'stroke-linecap': 'round', 'stroke-dasharray': l.backwards ? '9 9' : null }));
     out.push(sv('circle', { cx: c[3].x, cy: c[3].y, r: 3.5, fill: color }));
@@ -2382,6 +2461,7 @@ function renderProse(main) {
 
   const numbers = C.numbering(S.doc);   // 1, 1.1, 1.1.1 … as LaTeX numbers them
   const pl = C.plan(S.doc);             // what is not shown (blocks that are switched off), and what is shown below another claim
+  const dn = doneSet();                 // claims that are done: their margin note is a ghost
   // The claim in the left margin, right-aligned toward the text, with one dot per dependency. `o.from`: the title of the block
   // that is off, when this claim is shown here because the claim above it needs it.
   const claimRow = (p, o) => {
@@ -2396,7 +2476,7 @@ function renderProse(main) {
       const t = shadow.querySelector(`.prow[data-ids~="${id}"] .pedit`);
       if (t) { e.preventDefault(); t.focus(); t.setSelectionRange(t.value.length, t.value.length); }
     });
-    const note = h('div', { class: 'mnote', style: { '--hue': o.hu } }, o.from != null && h('div', { class: 'pulled-from', title: 'Shown here because the claim above needs it. Its block is switched off, so it is not in the paper anywhere else.' }, '↳ from ' + (o.from || 'a block')), richClaim(claimField));
+    const note = h('div', { class: 'mnote' + (dn.has(id) ? ' done' : ''), style: { '--hue': o.hu } }, o.from != null && h('div', { class: 'pulled-from', title: 'Shown here because the claim above needs it. Its block is switched off, so it is not in the paper anywhere else.' }, '↳ from ' + (o.from || 'a block')), richClaim(claimField));
     const dots = p.needs.filter(cid => deps.has(cid)).map(cid => {
       const [did, si] = deps.get(cid);
       const d = h('b', { title: 'Depends on ' + cid, style: { '--hue': hue(si) } });
@@ -3265,6 +3345,7 @@ rootEl.addEventListener('keydown', e => {
     if (S.selection.size) return run(deleteSelection);
   }
   if (mod && k === 'a') return run(() => { selectAll(); layoutMap(); });
+  if (mod && e.key === 'Enter' && S.selection.size) return run(() => toggleDone([...S.selection]));
   // Ctrl+S, Ctrl+G and Ctrl+Shift+G are registered with the view's scope instead: Obsidian's own
   // Ctrl+S (save) and Ctrl+G (the graph) would take them before they reach this listener.
   // Zoom with the plain keys: Ctrl+= and Ctrl+- are Obsidian's own.

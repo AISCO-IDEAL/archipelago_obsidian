@@ -1,6 +1,29 @@
 import AppKit
 import SwiftUI
 
+/// What is done (front matter `done:`) is drawn as a ghost: faint, dashed hairline, no shadow; it rises when hovered.
+enum Ghost {
+    static let faint = 0.2, lifted = 0.6
+    /// In Prose (struck through as well, so it can be fainter than inactive yet stay readable).
+    static let prose = 0.3
+    static func opacity(_ lifted: Bool) -> Double { lifted ? Self.lifted : faint }
+}
+
+/// The small check circle that marks something done (or not done again), shown on hover.
+struct DoneButton: View {
+    let store: Store
+    let ids: Set<UUID>
+    let done: Bool
+    let size: CGFloat
+    var body: some View {
+        Button { store.toggleDone(ids) } label: {
+            Image(systemName: done ? "checkmark.circle.fill" : "checkmark.circle").font(.system(size: size))
+        }
+        .buttonStyle(.plain).foregroundStyle(.secondary)
+        .help(done ? "Mark not done (Cmd+Return)" : "Mark done: it fades on the map, nothing changes in the paper (Cmd+Return)")
+    }
+}
+
 struct IslandView: View {
     let store: Store
     let section: DocSection
@@ -8,6 +31,10 @@ struct IslandView: View {
     let rect: CGRect
     /// Group headings with their world rects.
     var groups: [(Paragraph, CGRect)] = []
+    /// Done (a ghost), and whether the pointer is on it or on one of its cards.
+    var ghost = false
+    var lifted = false
+    var ghosts: Set<UUID> = []
     @StateVar private var draft = ""
     @FocusState private var focused: Bool
 
@@ -19,7 +46,8 @@ struct IslandView: View {
                 // own top-leading stack: regions of different sizes (nested subsections) must not center on each other
                 ZStack(alignment: .topLeading) {
                     ForEach(groups, id: \.0.id) { g, r in
-                        GroupRegion(store: store, heading: g, sectionID: section.id, hue: hue, z: z)
+                        GroupRegion(store: store, heading: g, sectionID: section.id, hue: hue, z: z,
+                                    ghost: !ghost && ghosts.contains(g.id), lifted: lifted)
                             .frame(width: r.width * z, height: r.height * z)
                             .offset(x: (r.minX - rect.minX) * z, y: (r.minY - rect.minY) * z)
                     }
@@ -27,13 +55,21 @@ struct IslandView: View {
             }
         content
             .frame(width: rect.width * z, height: rect.height * z)
-            .opacity(store.isOn(section.id) ? 1 : 0.45)
+            .opacity(ghost || store.isOn(section.id) ? 1 : 0.45)
             .background(Hue.island)
             .clipShape(shape)
-            .overlay(shape.stroke(Hue.hairline, lineWidth: 1))
-            .shadow(color: .black.opacity(store.islandDrag?.id == section.id ? 0.16 : 0.06), radius: 8 * z, y: 2 * z)
+            .overlay(shape.stroke(Hue.hairline, style: StrokeStyle(lineWidth: 1, dash: ghost ? [4 * z, 3 * z] : [])))
+            .shadow(color: .black.opacity(ghost ? 0 : store.islandDrag?.id == section.id ? 0.16 : 0.06), radius: 8 * z, y: 2 * z)
+            .opacity(ghost ? Ghost.opacity(lifted) : 1)
             .overlay { if store.selection.contains(section.id) || store.linkTarget == section.id { shape.stroke(Color.accentColor, lineWidth: 2) } }
             .contentShape(shape)
+            .onHover { h in
+                if store.snapshotting { return }
+                if h { store.hoveredIsland = section.id } else if store.hoveredIsland == section.id { store.hoveredIsland = nil }
+            }
+            .contextMenu {
+                Button(ghost ? "Mark Not Done" : "Mark Done") { store.toggleDone(store.selection.contains(section.id) ? store.selection : [section.id]) }
+            }
             .offset(x: rect.minX * z, y: rect.minY * z)
             .onTapGesture { store.select(section.id) }
             .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global).onChanged { v in
@@ -65,9 +101,12 @@ struct IslandView: View {
             }
             .font(Paper.serif(15 * z, .semibold))
             .overlay(alignment: .trailing) {
-                // in the paper or not (front matter `inactive:`, as the plugin keeps it)
-                Toggle("", isOn: Binding(get: { store.isOn(section.id) }, set: { _ in store.toggle(section.id) }))
-                    .toggleStyle(.switch).controlSize(.mini).labelsHidden().scaleEffect(z)
+                HStack(spacing: 6 * z) {
+                    if store.hoveredIsland == section.id { DoneButton(store: store, ids: [section.id], done: ghost, size: 13 * z) }
+                    // in the paper or not (front matter `inactive:`, as the plugin keeps it)
+                    Toggle("", isOn: Binding(get: { store.isOn(section.id) }, set: { _ in store.toggle(section.id) }))
+                        .toggleStyle(.switch).controlSize(.mini).labelsHidden().scaleEffect(z)
+                }
                     .padding(.trailing, 10 * z)
                     .help(store.isOn(section.id) ? "In the paper. Switch off to leave it out of Prose and LaTeX." : "Not in the paper. Switch on to put it back.")
             }
@@ -104,21 +143,30 @@ struct GroupRegion: View {
     let sectionID: UUID
     let hue: Color
     let z: CGFloat
+    /// Done (a ghost; an island that is done fades it as a whole instead), and whether the pointer is on its island.
+    var ghost = false
+    var lifted = false
     @StateVar private var draft = ""
+    @StateVar private var hover = false
     @FocusState private var focused: Bool
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 10 * z, style: .continuous)
         ZStack(alignment: .topLeading) {
             shape.fill(Hue.group).overlay(shape.fill(hue.opacity(0.07)))
-                .overlay(shape.stroke(hue.opacity(0.28), lineWidth: 1))
+                .overlay(shape.stroke(hue.opacity(ghost ? 0.6 : 0.28), style: StrokeStyle(lineWidth: 1, dash: ghost ? [4 * z, 3 * z] : [])))
                 .allowsHitTesting(false)
-            label
+            HStack(spacing: 6 * z) {
+                label
+                if hover { DoneButton(store: store, ids: [heading.id], done: store.isDone(heading.id), size: 11 * z) }
+            }
                 .font(.system(size: 11 * z, weight: .semibold))
                 .foregroundStyle(hue.opacity(0.95))
                 .padding(.horizontal, 10 * z)
                 .frame(height: L.groupHeader * z)
+                .onHover { hover = $0 }
         }
+        .opacity(ghost ? Ghost.opacity(lifted || hover) : 1)
     }
 
     @ViewBuilder private var label: some View {
@@ -137,6 +185,7 @@ struct GroupRegion: View {
                 .help("Click to rename")
                 .contextMenu {
                     Button("Rename Subsection") { store.editingGroup = heading.id }
+                    Button(store.isDone(heading.id) ? "Mark Not Done" : "Mark Done") { store.toggleDone([heading.id]) }
                     Button("Add Subsection Inside") { store.addSubsection(to: sectionID, under: heading.id) }
                     Button("Remove Heading, Keep Contents") { store.ungroup(heading.id) }
                     Button("Delete Subsection and Contents", role: .destructive) { store.deleteSubsection(heading.id) }
@@ -162,6 +211,9 @@ struct CardView: View {
     let frame: CGRect
     let hue: Color
     let para: Paragraph?
+    /// Done (or in an island or subsection that is done): drawn as a ghost; lifted when the pointer is on it or its island.
+    var ghost = false
+    var lifted = false
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -203,8 +255,15 @@ struct CardView: View {
         .frame(width: frame.width * z, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
         .background(shape.fill(para == nil ? Hue.idea : Hue.paper))
-        .overlay(shape.stroke(target || selected ? Color.accentColor : Hue.hairline, lineWidth: target || selected ? 2 : 1))
-        .shadow(color: .black.opacity(dragging ? 0.2 : lit ? 0.12 : 0.04), radius: (dragging ? 12 : lit ? 6 : 2) * z,
+        .overlay(shape.stroke(target || selected ? Color.accentColor : Hue.hairline,
+                              style: StrokeStyle(lineWidth: target || selected ? 2 : 1, dash: ghost && !(target || selected) ? [4 * z, 3 * z] : [])))
+        .overlay(alignment: .topTrailing) {
+            if store.hovered == id, para == nil || para?.cid.isEmpty == false {
+                DoneButton(store: store, ids: store.selection.contains(id) ? store.selection : [id], done: store.isDone(id), size: 11 * z)
+                    .padding(4 * z)
+            }
+        }
+        .shadow(color: .black.opacity(ghost ? 0 : dragging ? 0.2 : lit ? 0.12 : 0.04), radius: (dragging ? 12 : lit ? 6 : 2) * z,
                 y: (dragging ? 6 : lit ? 3 : 1) * z)
         .offset(y: lit && !dragging ? -1 : 0)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { store.heights[id] = $0 / store.zoom }
@@ -222,7 +281,7 @@ struct CardView: View {
         }.onEnded { _ in
             if store.groupDrag != nil { store.endGroupDrag() } else { store.endCardDrag() }
         })
-        .opacity(isBlock && !store.isOn(id) ? 0.45 : 1)
+        .opacity(ghost ? Ghost.opacity(lifted || store.hovered == id) : isBlock && !store.isOn(id) ? 0.45 : 1)
         .contextMenu { menu }
         .overlay { if let para, isBlock { ResizeHandles(store: store, p: para) } }
         .overlay(alignment: .trailing) { port }
@@ -284,8 +343,9 @@ struct CardView: View {
         }
         if para?.isBlock == true {
             Button(store.isOn(id) ? "Leave Out of the Paper" : "Put Back into the Paper") { store.toggle(id) }
-            Divider()
         }
+        Button(store.isDone(id) ? "Mark Not Done" : "Mark Done") { store.toggleDone(store.selection.contains(id) ? store.selection : [id]) }
+        Divider()
         if let para {
             Menu("Link to…") {
                 ForEach(store.doc.sections) { s in

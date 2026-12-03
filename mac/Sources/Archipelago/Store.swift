@@ -47,6 +47,8 @@ final class Store {
     var cardDrag: Drag?
     var linkDrag: (from: UUID, to: CGPoint)?
     var hovered: UUID?
+    /// Island under the pointer (lifts what is done in it).
+    var hoveredIsland: UUID?
     var editing: UUID? { didSet { breakUndo = true } }
     /// Island whose title is being edited inline.
     var editingTitle: UUID?
@@ -337,7 +339,7 @@ final class Store {
     }
 
     /// One undo entry for everything `f` changes.
-    private func act(_ f: () -> Void) {
+    func act(_ f: () -> Void) {
         breakUndo = true
         f()
         breakUndo = true

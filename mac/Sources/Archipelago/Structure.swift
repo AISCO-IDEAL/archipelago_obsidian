@@ -57,6 +57,64 @@ extension Store {
         exporter.setFront("inactive", off.filter { live.contains($0) }.sorted().joined(separator: ", "))
     }
 
+    // MARK: Done (front matter `done: c3, s2`, src/core.js `doneIds`): drawn as a ghost, nothing else changes
+
+    /// The id done is kept under: an island's `sid`, the `cid` of a claim, subsection, block or unplaced idea; nil for what has none.
+    func doneID(_ id: UUID) -> String? {
+        if let s = doc.sections.first(where: { $0.id == id }) { return s.sid.isEmpty ? nil : s.sid }
+        if let n = doc.unplaced.first(where: { $0.id == id }) { return n.cid.isEmpty ? nil : n.cid }
+        return paragraph(id).flatMap { $0.cid.isEmpty ? nil : $0.cid }
+    }
+    /// Mirrors core `doneIds` (read every frame, so not bridged).
+    var done: Set<String> {
+        let fl = doc.frontLines ?? []
+        guard fl.count > 2 else { return [] }
+        for l in fl[1..<(fl.count - 1)] where l.hasPrefix("done:") {
+            var v = Markdown.trimmed(String(l.dropFirst(5)))
+            if v.count >= 2, let q = v.first, q == "\"" || q == "'", v.last == q { v = String(v.dropFirst().dropLast()) }
+            return Set(v.split(whereSeparator: { $0 == "," || $0 == " " }).map(String.init))
+        }
+        return []
+    }
+    func isDone(_ id: UUID) -> Bool { doneID(id).map(done.contains) ?? false }
+    /// What is drawn as a ghost: what is done, and everything in an island or subsection that is done.
+    var ghosts: Set<UUID> {
+        let d = done
+        guard !d.isEmpty else { return [] }
+        var r = Set<UUID>()
+        for s in doc.sections {
+            let all = !s.sid.isEmpty && d.contains(s.sid)
+            if all { r.insert(s.id) }
+            let heads = Set(s.paragraphs.filter { $0.kind == .group && !$0.cid.isEmpty && d.contains($0.cid) }.map(\.id))
+            for (p, path) in zip(s.paragraphs, s.pathOf) where all || (!p.cid.isEmpty && d.contains(p.cid)) || path.contains(where: heads.contains) {
+                r.insert(p.id)
+            }
+        }
+        for n in doc.unplaced where !n.cid.isEmpty && d.contains(n.cid) { r.insert(n.id) }
+        return r
+    }
+    /// Mark everything in `ids` done, or not done again when all of it is (one undo step).
+    func toggleDone(_ ids: Set<UUID>) {
+        act {
+            assignIDs()
+            // a subsection without a claim has no id yet: give it the next free `c…` (as the plugin does)
+            for id in ids {
+                guard let (si, pi) = locate(id), doc.sections[si].paragraphs[pi].kind == .group, doc.sections[si].paragraphs[pi].cid.isEmpty else { continue }
+                let used = Set(doc.sections.flatMap { $0.paragraphs.map(\.cid) } + doc.unplaced.map(\.cid))
+                var k = 1
+                while used.contains("c\(k)") { k += 1 }
+                doc.sections[si].paragraphs[pi].cid = "c\(k)"
+            }
+            let keys = ids.compactMap(doneID)
+            guard !keys.isEmpty else { return }
+            var d = done
+            if keys.allSatisfy(d.contains) { d.subtract(keys) } else { d.formUnion(keys) }
+            var next = doc
+            withJSDoc(&next) { obj in _ = JSCore.shared.ctx.objectForKeyedSubscript("Core").invokeMethod("setDoneIds", withArguments: [obj, JSCore.shared.toJS(d.sorted())]) }
+            doc = next
+        }
+    }
+
     // MARK: Claims and subsections of a heading
 
     /// Where a new claim of heading `gid` goes: after its own paragraphs, before its first nested subsection.

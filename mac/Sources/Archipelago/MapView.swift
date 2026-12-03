@@ -67,6 +67,9 @@ struct MapView: View {
 
     var body: some View {
         let fr = store.frames()
+        // what is done is a ghost; the island under the pointer (or of the claim under it) lifts its ghosts
+        let ghosts = store.ghosts
+        let lifted = store.hoveredIsland ?? store.hovered.flatMap { h in store.locate(h).map { store.doc.sections[$0.0].id } }
         ZStack(alignment: .topLeading) {
             Hue.water
                 .contentShape(Rectangle())
@@ -101,24 +104,26 @@ struct MapView: View {
                 ForEach(Array(store.doc.sections.enumerated()), id: \.element.id) { i, s in
                     let lay = store.layout(s)
                     IslandView(store: store, section: s, hue: Hue.of(i), rect: store.islandRect(s),
-                               groups: lay.groups.compactMap { g in s.paragraphs.first { $0.id == g.id }.map { ($0, g.rect) } })
+                               groups: lay.groups.compactMap { g in s.paragraphs.first { $0.id == g.id }.map { ($0, g.rect) } },
+                               ghost: ghosts.contains(s.id), lifted: lifted == s.id, ghosts: ghosts)
                 }
             }
             // Drawn between islands and cards, and never hit-tested: clicks on noodles are
             // resolved by the event monitor below, cards and islands keep their own gestures.
-            Noodles(store: store, frames: fr).allowsHitTesting(false)
+            Noodles(store: store, frames: fr, ghosts: ghosts).allowsHitTesting(false)
             world {
                 ForEach(Array(store.doc.sections.enumerated()), id: \.element.id) { i, s in
                     ForEach(s.paragraphs) { p in
                         if let f = fr[p.id] {
                             CardView(store: store, id: p.id, text: p.claim, frame: f,
-                                     hue: p.isBlock ? Hue.block : Hue.of(i), para: p)
+                                     hue: p.isBlock ? Hue.block : Hue.of(i), para: p,
+                                     ghost: ghosts.contains(p.id), lifted: !p.isBlock && lifted == s.id)
                         }
                     }
                 }
                 ForEach(store.doc.unplaced) { idea in
                     if let f = fr[idea.id] {
-                        CardView(store: store, id: idea.id, text: idea.text, frame: f, hue: .orange, para: nil)
+                        CardView(store: store, id: idea.id, text: idea.text, frame: f, hue: .orange, para: nil, ghost: ghosts.contains(idea.id))
                     }
                 }
             }
@@ -198,6 +203,11 @@ struct MapView: View {
                         return nil
                     }
                 }
+                // Cmd+Return marks the selection done, or not done again (keyCode 36 = Return)
+                if e.keyCode == 36, e.modifierFlags.contains(.command), !store.selection.isEmpty {
+                    store.toggleDone(store.selection)
+                    return nil
+                }
                 if e.modifierFlags.contains(.command), e.charactersIgnoringModifiers == "a" {
                     store.selectAll()
                     return nil
@@ -272,6 +282,8 @@ struct MapView: View {
 struct Noodles: View {
     let store: Store
     let frames: [UUID: CGRect]
+    /// What is done: a noodle touching it fades with it.
+    var ghosts: Set<UUID> = []
 
     var body: some View {
         let links = store.links()
@@ -294,7 +306,10 @@ struct Noodles: View {
                 let selected = sel == l.key
                 let lit = selected || hovered == nil || hovered == l.key.src || hovered == l.key.dst
                 let w: CGFloat = (selected ? 5 : hovered != nil && lit ? 4 : 3) * k * (l.note ? 0.5 : 1)
-                let color = l.color.opacity(lit ? (hovered == nil && !selected ? 0.7 : 0.95) : 0.15)
+                var color = l.color.opacity(lit ? (hovered == nil && !selected ? 0.7 : 0.95) : 0.15)
+                if !selected, ghosts.contains(l.key.src) || ghosts.contains(l.key.dst) {
+                    color = l.color.opacity(Ghost.opacity(hovered == l.key.src || hovered == l.key.dst))
+                }
                 let dash: [CGFloat] = l.backwards ? [9 * k, 9 * k] : []
                 if selected {
                     ctx.stroke(path, with: .color(l.color.opacity(0.25)), style: StrokeStyle(lineWidth: w + 10 * k, lineCap: .round))
