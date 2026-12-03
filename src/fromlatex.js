@@ -71,7 +71,7 @@
   }
 
   const UNESCAPE = { '%': '%', '&': '&', '#': '#', _: '_', $: '$', '{': '{', '}': '}', ',': ' ' };
-  const WORDS = { textbackslash: '\\', textasciitilde: '~', textasciicircum: '^', textless: '<', textgreater: '>', textbar: '|' };
+  const WORDS = { textbackslash: '\\', textasciitilde: '~', textasciicircum: '^', textless: '<', textgreater: '>', textbar: '|', ldots: '…' };
   const MATH = new Map(Object.entries(L.ESC).filter(([, t]) => t.startsWith('$')).map(([ch, t]) => [t, ch]));
 
   /** Raw LaTeX inside Markdown: `…`{=latex}, with a backtick run longer than any inside. */
@@ -158,6 +158,8 @@
         i = e + 1; continue;
       }
       if (rest.startsWith('``') || rest.startsWith("''")) { out += '"'; i += 2; continue; }
+      if (rest.startsWith('---')) { out += '—'; i += 3; continue; }
+      if (rest.startsWith('--')) { out += '–'; i += 2; continue; }
       if (ch === '~') { out += ' '; i++; continue; }
       plain(ch); i++;
     }
@@ -392,7 +394,8 @@
    *  `%` before and after that keep the spacing around it): [{ at, end, cid }]. */
   function citeMarks(text) {
     const out = [];
-    for (const m of String(text || '').matchAll(/%[ \t]*\n%% cite (\S+)[ \t]*\n\\cite(?:\[[^\]]*\]){0,2}\{[^}]*\}%?[ \t]*\n?/g)) out.push({ at: m.index, end: m.index + m[0].length, cid: m[1] });
+    // a citation that ends with its line (no `%`) is followed by a space: the word after it
+    for (const m of String(text || '').matchAll(/%[ \t]*\n%% cite (\S+)[ \t]*\n\\cite(?:\[[^\]]*\]){0,2}\{[^}]*\}(%?)[ \t]*(\n?)/g)) out.push({ at: m.index, end: m.index + m[0].length, cid: m[1], space: !m[2] && !!m[3] });
     return out;
   }
 
@@ -491,7 +494,7 @@
             .sort((a, b) => a.at - b.at);
           for (const e of found) {
             if (e.at < at) continue;
-            out += body.slice(at, e.at) + 'APGMARK' + marks.length + 'Q';
+            out += body.slice(at, e.at) + 'APGMARK' + marks.length + 'Q' + (e.space && /^[^\s%]/.test(body.slice(e.end)) ? ' ' : '');
             at = e.end;
             marks.push(e);
             if (e.env) takeBlock(e);

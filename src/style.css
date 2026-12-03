@@ -410,5 +410,9 @@ button { cursor: default; box-shadow: none; }
 .srcbox .srcview, .srcbox .srcta { font-family: inherit; font-size: 12px; line-height: 1.4; padding: 4px 6px; border: 1px solid var(--hairline); border-radius: 6px; box-sizing: border-box; width: 100%; min-height: 5.8em; white-space: pre-wrap; overflow-wrap: anywhere; }
 .srcbox .srcview { background: var(--well); user-select: none; }
 .srcbox .srcl { color: var(--accent); }
-.srcwrap:has(.srcta:focus) .srcview { display: none; }
-.srcwrap:not(:has(.srcta:focus)) .srcta { position: absolute; inset: 0; height: 100%; opacity: 0; overflow: hidden; cursor: text; resize: none; }
+.srcwrap.editing .srcview, .srcwrap:not(.editing) .srcta { display: none; }
+.srcbox .srcview { cursor: text; min-height: 0; }
+.srcbox .srcl { cursor: pointer; text-decoration: underline dotted; }
+.card .srcdot { left: 6px; top: 6px; width: 16px; height: 16px; border-radius: 50%; background: var(--paper); opacity: 0.85; box-shadow: 0 0 0 1px var(--hairline); display: flex; align-items: center; justify-content: center; }
+.r-math { display: inline-block; vertical-align: middle; }
+.peq mjx-container, .eq mjx-container { margin: 0 !important; max-width: 100%; overflow-x: auto; }

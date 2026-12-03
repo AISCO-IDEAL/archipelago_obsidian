@@ -171,8 +171,12 @@
     const bar = t.indexOf('|'), target = (bar >= 0 ? t.slice(0, bar) : t).replace(/#.*$/, ''), alias = bar >= 0 ? trimmed(t.slice(bar + 1)) : '';
     const name = target.slice(target.lastIndexOf('/') + 1).replace(/\.md$/i, '');
     for (const c of [name, alias]) if (/^@[^\s,{}@]+$/.test(c)) return c.slice(1);
-    return null;
+    return name.startsWith('@') ? noteKey(target) : null;
   };
+  // A literature note named by its title (`@Constructive Solid Geometry…`) has its key in its front matter: the app says which.
+  let noteKeyFn = null;
+  const setNoteKey = f => { noteKeyFn = f || null; };
+  const noteKey = target => { try { return noteKeyFn ? noteKeyFn(target) || null : null; } catch { return null; } };
   const wikiKeys = text => { const r = []; for (const m of String(text || '').matchAll(/\[\[([^\]\n]+)\]\]/g)) { const k = WIKI_KEY(m[1]); if (k && !r.includes(k)) r.push(k); } return r; };
   let citeKeysFn = wikiKeys;
   /** The keys a text cites. latex.js installs its own reader (which also knows `[@a; @b]`); this one reads the wiki links. */
@@ -1472,7 +1476,7 @@
 
   return {
     uid, trimmed, oneLine, eq, newParagraph, newSection, newIdea, newDoc,
-    absorbCites, absorbCitesAll, linkCiteClaims, citesInText, hasLocator, tosOf, noteTargets, MARK_RE, markerOf, isV2, blocksById, markersIn, splitMarkers, claimsOf, placeBlocks, lostCites, setCiteKeys, citeKeys, stripCites, isPureCite, isCiteClaim, routedCites, removeMarkers, absorbBlocks, headingsOf, migrate, formatLine,
+    absorbCites, absorbCitesAll, linkCiteClaims, citesInText, hasLocator, tosOf, noteTargets, MARK_RE, markerOf, isV2, blocksById, markersIn, splitMarkers, claimsOf, placeBlocks, lostCites, setCiteKeys, citeKeys, stripCites, isPureCite, isCiteClaim, routedCites, removeMarkers, absorbBlocks, headingsOf, setNoteKey, noteKey, migrate, formatLine,
     kind, isBlock, isMarker, isCard, isText, textSlot, textIndexes, getText, setText, normalizeText, chunks, groupName, setGroupName, figure, tableRows, equation,
     groupOf, groupAt, endOfGroup, normalizeGroups, numbering, plan, inactiveIds, endGroup, endMarker, level, withLevel, openAt, pathOf, subtreeEnd, shiftLevels, depthBelow, MAX_LEVEL,
     parse, serialize, repair, check, assignIDs, isDocument, isFormatLine,

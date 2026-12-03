@@ -7,7 +7,7 @@
 // wrapped so that a document goes to this view instead (see `redirect`).
 
 const {
-  Plugin, FileView, FuzzySuggestModal, MarkdownView, Modal, Notice, Scope, TFile, TFolder, WorkspaceLeaf, PluginSettingTab, Setting, addIcon, normalizePath, loadPdfJs, requestUrl,
+  Plugin, FileView, FuzzySuggestModal, MarkdownView, Modal, Notice, Scope, TFile, TFolder, WorkspaceLeaf, PluginSettingTab, Setting, addIcon, normalizePath, loadPdfJs, requestUrl, renderMath, finishRenderMath, loadMathJax,
 } = require('obsidian');
 
 const VIEW_TYPE = 'archipelago-view';
@@ -481,6 +481,15 @@ class ArchipelagoView extends FileView {
       tidyFigures: (prev, next) => plugin.tidyFigures(file, prev, next),
       imageURL: rel => { const f = findImage(app, file, rel); return f ? app.vault.getResourcePath(f) : null; },
       isDark: () => document.body.classList.contains('theme-dark'),
+      // LaTeX maths as Obsidian shows it (MathJax); its stylesheet is in the document, the view copies it into its own
+      renderMath: (src, display) => { try { return renderMath(src, display); } catch { return null; } },
+      // MathJax adds its rules with insertRule (they are not in the text of its <style>): read them from the sheet
+      mathStyles: async () => {
+        try { await finishRenderMath(); } catch {}
+        const st = document.getElementById('MJX-CHTML-styles');
+        if (!st) return '';
+        try { return [...st.sheet.cssRules].map(r => r.cssText).join('\n'); } catch { return st.textContent; }
+      },
       importImages: async files => {
         const out = [];
         for (const f of files) out.push(await storeFigure(app, file, f.name, await f.arrayBuffer(), archRoot(plugin.settings)));
@@ -576,6 +585,13 @@ class ArchipelagoSettings extends PluginSettingTab {
 
 module.exports = class ArchipelagoPlugin extends Plugin {
   async onload() {
+    loadMathJax().catch(() => {});   // the maths in Prose and on the Map is drawn with it
+    // a literature note named by its title (not by its key) cites the key of its front matter (ZotFlow's `citationKey`)
+    Core.setNoteKey(target => {
+      const f = this.app.metadataCache.getFirstLinkpathDest(target, '');
+      const fm = f && (this.app.metadataCache.getFileCache(f) || {}).frontmatter;
+      return fm && fm.citationKey ? String(fm.citationKey) : null;
+    });
     const saved = (await this.loadData()) || {};
     // earlier versions had a figure folder and a template folder of their own: the figure folder is the Archipelago folder now,
     // so the images of the documents stay where they are

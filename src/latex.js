@@ -105,8 +105,10 @@
     '→': '$\\rightarrow$', '←': '$\\leftarrow$', '↔': '$\\leftrightarrow$', '⇒': '$\\Rightarrow$', '≤': '$\\leq$', '≥': '$\\geq$',
     '≠': '$\\neq$', '≈': '$\\approx$', '×': '$\\times$', '±': '$\\pm$', '∞': '$\\infty$', '−': '$-$', '·': '$\\cdot$',
     '\u00A0': '~', '\u2009': '\\,', '\u202F': '\\,',
+    // typographic marks as LaTeX writes them: the Times of Tectonic (T1) has no Unicode dashes or quotes
+    '–': '--', '—': '---', '‘': '`', '’': "'", '“': '``', '”': "''", '…': '\\ldots{}',
   };
-  const escape = s => s.replace(/[\\{}$&#%_^~<>|→←↔⇒≤≥≠≈×±∞−·\u00A0\u2009\u202F]/g, ch => ESC[ch]);
+  const escape = s => s.replace(/[\\{}$&#%_^~<>|→←↔⇒≤≥≠≈×±∞−·\u00A0\u2009\u202F–—‘’“”…]/g, ch => ESC[ch]);
   /** A URL inside \href or \url: only these three need a backslash there. */
   const escapeURL = s => s.replace(/[%#\\]/g, ch => '\\' + ch);
 
@@ -160,7 +162,7 @@
     const name = target.slice(target.lastIndexOf('/') + 1).replace(/\.md$/i, '');
     // the note's own name first (`Source/@key`): the alias is text typed by hand, and a typo in it must not change the key
     for (const c of [name, alias]) if (/^@[^\s,{}@]+$/.test(c)) return c.slice(1);
-    return null;
+    return name.startsWith('@') ? C.noteKey(target) : null;   // a note named by its title: the key of its front matter
   }
 
   /** Inline Markdown to LaTeX: emphasis, code, math, links, citations, footnotes; everything else is text.
@@ -518,7 +520,9 @@
         // a paragraph of nothing but citations belongs to the one before it
         s = s.replace(/\n[ \t]*\n[ \t]*((?:APGCITE\d+Q[ \t]*)+)(?=\n[ \t]*\n|\s*$)/g, ' $1');
         let tex = C.trimmed(s) ? proseText(C.trimmed(s), ctx) : '';
-        tex = tex.replace(/APGCITE(\d+)Q/g, (all, i) => cites[+i]);
+        // the `%` after a citation joins it to what follows: right for punctuation, but a word (or number) after it needs the space,
+        // which the line end gives (TeX skips the blanks at the start of the next line)
+        tex = tex.replace(/APGCITE(\d+)Q([ \t]*)/g, (all, i, ws, off, str) => (/[\p{L}\p{N}]/u.test(str[off + all.length] || '') ? cites[+i].replace(/%\n$/, '\n') : cites[+i] + ws));
         if (tex) out.push(tex);
       };
       for (const x of C.splitMarkers(text, blocks)) {

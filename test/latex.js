@@ -239,7 +239,8 @@ console.log('citations in the text');
   ok([...r.cites].join() === 'a1,b2,c3,d4', 'what raw LaTeX cites goes into the bibliography as well', [...r.cites]);
   const dd = C.parse(C.formatLine + '\n# S\n<!-- island: id=s1 x=0 y=0 -->\n\nText {{c5}} and {{c6}}.\n\n<!-- claim: [[Source/@a1|@a1]] [[@b2|@b2]] | id=c5 -->\n\n<!-- claim: [see @a1, p. 2] | id=c6 -->\n');
   const tx = L.toLatex(dd, { template: '{{body}}' }).tex;
-  ok(tx.includes('\\cite{a1,b2}%') && tx.includes('\\cite[see][p. 2]{a1}%'), 'a claim with links to several notes is one \\cite; one with words around its key keeps them', tx);
+  ok(tx.includes('\\cite{a1,b2}\nand') && tx.includes('\\cite[see][p. 2]{a1}%'), 'a claim with links to several notes is one \\cite; one with words around its key keeps them', tx);
+  ok(/\\cite\{a1,b2\}\n/.test(tx) && /p\. 2\]\{a1\}%\n\./.test(tx), 'a word after a citation is set apart by the line end, a punctuation mark is not', tx);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

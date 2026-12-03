@@ -191,9 +191,10 @@ console.log('citations in the text (format v2)');
   const d2 = C.parse(C.formatLine + '\n# S\n<!-- island: id=s1 x=0 y=0 -->\n\nSome{{c5}} text. After.\n\n<!-- claim: Source [[x/@a2020|@a2020]] | id=c5 -->\n');
   C.placeBlocks(d2);
   const b2 = C.serialize(d2), t2 = L.toLatex(d2, o).tex;
-  ok(t2.includes('Some%\n%% cite c5\n\\cite{a2020}%\n text. After.'), 'inside a sentence: no blank, no space is added', t2);
+  ok(t2.includes('Some%\n%% cite c5\n\\cite{a2020}\ntext. After.'), 'inside a sentence: no blank before it, the space after it is the line end', t2);
+  ok(F.importTex(C.parse(b2), { ...o, theirs: t2 }).changed === 0, 'and it comes back the same');
   // moved in the .tex (to the end of the paragraph)
-  const moved = t2.replace('Some%\n%% cite c5\n\\cite{a2020}%\n text. After.', 'Some text. After.%\n%% cite c5\n\\cite{a2020}%\n');
+  const moved = t2.replace('Some%\n%% cite c5\n\\cite{a2020}\ntext. After.', 'Some text. After.%\n%% cite c5\n\\cite{a2020}%\n');
   const d3 = C.parse(b2), r3 = F.importTex(d3, { ...o, theirs: moved, base: t2 });
   ok(C.getText(d3.sections[0], '') === 'Some text. After.{{c5}}', 'moved in the .tex: its marker moves', [C.getText(d3.sections[0], ''), r3.report]);
   ok(!C.getText(d3.sections[0], '').includes('[[') && para(d3, 'c5').claim === 'Source [[x/@a2020|@a2020]]', 'and the citation is not a second one in the text');

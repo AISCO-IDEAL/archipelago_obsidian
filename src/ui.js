@@ -84,7 +84,8 @@ const shadow = hostEl.attachShadow({ mode: 'open' });
 const styleEl = D.createElement('style');
 styleEl.textContent = host.css;
 const rootEl = h('div', { class: 'root', tabindex: '-1' }, h('div', { id: 'toolbar' }), h('div', { id: 'body' }, h('div', { id: 'main' })), h('div', { id: 'overlay', hidden: true }));
-shadow.append(styleEl, rootEl);
+const mathStyleEl = D.createElement('style');   // MathJax's rules (its fonts are the document's): see mathEl
+shadow.append(styleEl, mathStyleEl, rootEl);
 container.append(hostEl);
 
 
@@ -772,8 +773,10 @@ function openSource(id) {
   const ta = h('textarea', { class: 'srcta', rows: 4, placeholder: 'Where does this come from? (not in the paper)', value: p0.src || '' });
   const back = h('div', { class: 'srcback' });
   const close = () => { if (!back.isConnected) return; back.remove(); change(() => { const p = paragraph(id); if (p) p.src = C.trimmed(p.src || ''); }); requestRender(); };
-  // Not being edited, the text is shown with its links (notes, web addresses, file paths) clickable with Ctrl; a click puts the caret in it.
-  const view = h('div', { class: 'srcview' });
+  // Not being edited, the text is shown short: links by their text, file paths by their name, clickable with Ctrl (the whole
+  // text in the tooltip). A plain click shows the full text to edit or to copy from.
+  const view = h('div', { class: 'srcview', title: 'Click to edit · Ctrl+click a link to open it' }), wrap = h('div', { class: 'srcwrap' }, view, ta);
+  const edit = () => { wrap.classList.add('editing'); ta.focus(); };
   const paint = () => {
     const nodes = [];
     for (const x of Rich.spans(ta.value)) {
@@ -781,7 +784,7 @@ function openSource(id) {
       let at = 0;
       for (const f of pathsIn(x.t)) {
         if (f.a > at) nodes.push(D.createTextNode(x.t.slice(at, f.a)));
-        nodes.push(h('span', { class: 'srcl', title: 'Ctrl+click: show in the file manager', data: { path: f.path } }, x.t.slice(f.a, f.b)));
+        nodes.push(h('span', { class: 'srcl', title: 'Ctrl+click: show in the file manager\n' + f.path, data: { path: f.path } }, f.path.replace(/\/+$/, '').split('/').pop() || f.path));
         at = f.b;
       }
       if (at < x.t.length) nodes.push(D.createTextNode(x.t.slice(at)));
@@ -789,13 +792,11 @@ function openSource(id) {
     view.replaceChildren(...nodes);
   };
   ta.addEventListener('input', () => { change(() => { const p = paragraph(id); if (p) p.src = ta.value; }); paint(); });
-  ta.addEventListener('blur', paint);
-  ta.addEventListener('mousedown', e => {
-    if (e.button !== 0 || !(e.ctrlKey || e.metaKey) || shadow.activeElement === ta) return;
-    const hit = shadow.elementsFromPoint(e.clientX, e.clientY).find(x => view.contains(x) && x.classList && x.classList.contains('srcl'));
-    if (!hit) return;
-    e.preventDefault();
-    if (hit.dataset.path) revealPath(hit.dataset.path); else openLink({ link: hit.dataset.link, url: !!hit.dataset.url });
+  ta.addEventListener('blur', () => { if (ta.value) wrap.classList.remove('editing'); paint(); });
+  view.addEventListener('click', e => {
+    const hit = e.target.closest && e.target.closest('.srcl');
+    if (hit && (e.ctrlKey || e.metaKey)) { if (hit.dataset.path) revealPath(hit.dataset.path); else openLink({ link: hit.dataset.link, url: !!hit.dataset.url }); return; }
+    edit();
   });
   ta.addEventListener('click', e => {
     if (!(e.ctrlKey || e.metaKey) || ta.selectionStart !== ta.selectionEnd) return;
@@ -807,12 +808,12 @@ function openSource(id) {
   paint();
   back.addEventListener('click', e => { e.stopPropagation(); if (e.target === back) close(); });
   back.append(h('div', { class: 'srcbox' },
-    h('div', { class: 'header' }, 'Source (not in the paper)'), h('div', { class: 'srcwrap' }, view, ta),
+    h('div', { class: 'header' }, 'Source (not in the paper)'), wrap,
     h('div', { class: 'srcbtns' },
       h('button', { onclick: () => { ta.select(); win().navigator.clipboard.writeText(ta.value); setStatus('Source copied'); } }, 'Copy'),
       h('button', { onclick: close }, 'Done'))));
   rootEl.append(back);
-  if (!ta.value) ta.focus();   // with a text it is shown (links to click); a click edits it
+  if (!ta.value) edit();   // with a text it is shown short (links to click); a click edits it
 }
 
 /** A small mark on a block that has a source; a click opens it. */
@@ -2049,7 +2050,7 @@ function blockThumb(p) {
 /** Equation source in monospace; click to edit it in place, click away to finish. */
 function equationField(p) {
   const id = p.id;
-  if (S.editingEquation !== id) return h('div', { class: 'eq', title: 'Click to edit the equation' }, C.equation(p) || '(empty equation)');
+  if (S.editingEquation !== id) return h('div', { class: 'eq', title: 'Click to edit the equation' }, mathEl(C.equation(p), true) || C.equation(p) || '(empty equation)');
   const ta = h('textarea', { rows: 1, placeholder: 'equation', value: C.equation(p), data: { key: 'eq:' + id, autofocus: '' } });
   const done = () => { if (S.editingEquation === id) setEditingEquation(null); };
   ta.addEventListener('input', () => { setEquation(id, ta.value); autosize(ta); layoutMap(); });
@@ -2280,12 +2281,47 @@ function richNodes(text, base) {
       return [mark(h('span', { class: 'r-link' + (p.cite ? ' r-cite' : ''), title: (p.link.startsWith('#') ? 'Jump to ' + p.link.replace(/^#+/, '') : p.link) + ' (Ctrl+click to open)', data: { link: p.link, url: p.url ? '1' : '' } }, p.cite ? '@' + p.cite : p.label))];
     }
     const cls = [p.b && 'r-b', p.i && 'r-i', p.s && 'r-s', p.c && 'r-c', p.code && 'r-code', p.bg && 'r-hl'].filter(Boolean).join(' ');
+    // `$…$` in plain text: the maths drawn (its source is one piece, as a link is)
+    if (!cls && !p.color && p.t.includes('$')) {
+      const parts = withMath(p.t, at, (el, off, len, whole) => {
+        if (base !== undefined) { el.dataset.ss = String(base + at + off); el.dataset.sl = String(len ?? el.textContent.length); if (!whole) el.dataset.plain = '1'; }
+        return el;
+      });
+      if (parts) return parts;
+    }
     if (!cls && !p.color) return [base === undefined ? D.createTextNode(p.t) : mark(h('span', {}, p.t))];
     const el = h('span', { class: cls, title: p.c ? 'Comment' : null }, p.t);
     if (p.color) el.style.color = p.color;
     if (p.bg) el.style.background = p.bg;
     return [mark(el)];
   });
+}
+
+/** LaTeX maths drawn by Obsidian (MathJax), or null when it cannot be (then the source is shown). */
+let mathSync = null;
+function mathEl(src, display) {
+  if (!host.renderMath || !C.trimmed(src)) return null;
+  const el = host.renderMath(src, display);
+  if (!el) return null;
+  // its rules grow with each new glyph: they are read again once the drawing of this round is done
+  if (!mathSync) mathSync = new Promise(r => setTimeout(r, 0)).then(async () => { const css = await host.mathStyles(); mathSync = null; if (css && css !== mathStyleEl.textContent) mathStyleEl.textContent = css; });
+  return el;
+}
+/** Nodes for a plain piece of text with `$…$` in it: the maths drawn, each a piece of its own source (`ss`: where it starts). */
+function withMath(t, ss, mark) {
+  const out = [];
+  let at = 0;
+  for (const m of t.matchAll(/(?<![\\$])\$(?!\$)((?:\\.|[^$\n\\])+?)\$(?!\$)/g)) {
+    const el = mathEl(m[1], false);
+    if (!el) continue;
+    if (m.index > at) out.push(mark(h('span', {}, t.slice(at, m.index)), at));
+    const box = h('span', { class: 'r-math', title: m[0] }, el);
+    out.push(mark(box, m.index, m[0].length, true));
+    at = m.index + m[0].length;
+  }
+  if (!out.length) return null;
+  if (at < t.length) out.push(mark(h('span', {}, t.slice(at)), at));
+  return out;
 }
 
 /** Apply a style to the selection of a text field (or take it off), as one edit its own undo understands. */
@@ -3173,7 +3209,7 @@ function proseBlock(p, kind, sid) {
     } else shown.append(missing('Missing image ' + (f ? f.path : '')));
     if (!S.sourceOpen.has(id)) shown.append(h('div', { class: 'cap' }, f ? f.caption : ''));   // while edited, the field below is the caption
   } else {
-    shown = h('div', { class: 'peq' }, C.equation(p));
+    shown = h('div', { class: 'peq' }, mathEl(C.equation(p), true) || C.equation(p));
   }
   shown.title = 'Click to edit the Markdown source';
   shown.addEventListener('click', () => {
@@ -3839,7 +3875,7 @@ rootEl.addEventListener('wheel', e => {
   e.preventDefault();
   const sc = S.level === 'pdf' ? shadow.getElementById('pdfview') : null;
   if (!sc || !sc.contains(e.target)) return;
-  const next = Math.min(4, Math.max(0.4, pdfZoom * Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.01)))), r = next / pdfZoom;
+  const next = Math.min(4, Math.max(0.4, pdfZoom * Math.min(1.08, Math.max(1 / 1.08, Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.025 : 0.0015)))))), r = next / pdfZoom;
   if (r === 1) return;
   pdfZoom = next;
   const box = sc.getBoundingClientRect(), x = e.clientX - box.left, y = e.clientY - box.top;
