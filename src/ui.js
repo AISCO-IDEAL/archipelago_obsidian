@@ -165,6 +165,9 @@ const sameCell = (a, b) => !!a && !!b && a.id === b.id && a.r === b.r && a.c ===
 // If a piece of that patch finds no place, the line merge of core.js (knownDisk, ours, file) decides, and what it cannot
 // decide is asked. Nothing is guessed, and nothing is dropped without a word.
 
+// readAs: the document as this version reads `knownDisk` (repaired, markers placed). It may differ from the file (another version of
+// the plugin wrote it); that difference is not an edit of ours, so a change of the file is taken as it is, not merged with it.
+let readAs = null;
 let knownDisk = '', inflight = null, saveTimer = null, saving = false, failing = false, queue = Promise.resolve();
 const graveyard = new Map();   // images moved to the trash after a save: path -> bytes, so that undo can bring one back
 
@@ -221,6 +224,7 @@ async function load() {
   knownDisk = text;
   undoStack = []; redoStack = [];
   adopt(text);
+  readAs = currentText();
   if (S.migrated) {
     const { twice, moved } = S.migrated, ids = a => a.slice(0, 6).join(', ') + (a.length > 6 ? ', …' : '');
     setStatus('Figures, tables and equations now stand in the text as {{id}} markers: move them in Prose'
@@ -277,6 +281,7 @@ async function save() {
       if (written !== null && result === written) {
         const before = knownDisk;
         knownDisk = written;
+        readAs = null;
         // an image this document no longer uses goes to the trash, with a copy kept here for undo
         if (host.tidyFigures) host.tidyFigures(before, written).then(gone => { for (const g of gone) if (g.data) graveyard.set(g.path, g.data); }).catch(() => {});
         setStatus('Saved ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
@@ -345,10 +350,11 @@ function mergeFromDisk(disk) {
   const ours = currentText();
   const v = { saved, ours, disk };
   if (disk === ours) { logMerge('same', v); return; }
-  if (ours === saved) {
+  if (ours === saved || ours === readAs) {
     // Nothing of ours that the file lacks: take the file as it is.
     logMerge('adopt', v);
     adopt(disk);
+    readAs = currentText();
     undoStack = []; redoStack = [];
     setStatus('Updated from the file');
     requestRender();
@@ -378,6 +384,7 @@ function mergeFromDisk(disk) {
 
 function applyMerged(text, disk) {
   adopt(text);
+  readAs = null;
   const renamed = C.fixDuplicateIds(S.doc);   // two sides that made up the same id, one of them already saved
   undoStack = []; redoStack = [];   // an older snapshot would bring the other side's changes back out
   setStatus(renamed.length ? `Merged changes made elsewhere; cleaned up ${renamed.length} claim${renamed.length > 1 ? 's' : ''} that came twice` : 'Merged changes made elsewhere');

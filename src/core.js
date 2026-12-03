@@ -1200,6 +1200,17 @@
         p.origClaimLine = claimLine(m, kind(p) === 'group' ? 'subsection' : 'claim');
         fixed.push(`claim ${m.cid}: merged repeated metadata into ${p.origClaimLine}`);
       }
+      // the same heading twice in a row with nothing between (a merge of two copies of the file can make it): one of them, the one
+      // without a claim of its own (or with the same one)
+      for (let k = 0; k + 1 < s.paragraphs.length; k++) {
+        const p = s.paragraphs[k], q = s.paragraphs[k + 1];
+        if (kind(p) !== 'group' || kind(q) !== 'group' || level(p) !== level(q) || groupName(p) !== groupName(q)) continue;
+        const pc = p.cid || trimmed(p.claim), qc = q.cid || trimmed(q.claim);
+        if (pc && qc && (p.cid !== q.cid || p.claim !== q.claim)) continue;
+        s.paragraphs.splice(pc ? k + 1 : k, 1);
+        fixed.push(`heading "${groupName(p)}": a copy right after it was removed`);
+        k--;
+      }
     }
     return fixed;
   }
