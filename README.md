@@ -36,12 +36,13 @@ Write a paper in Obsidian twice over: as a **map** of claims and arguments, and 
 
 ## Writing together
 
-Several people can write in one document at the same time when a sync tool carries the file (Self-hosted LiveSync in LiveSync mode). The sync tool merges the versions of the devices; the open view merges only what was typed since its last write into the file that changed, the way Obsidian's editor does it, so text from elsewhere is never taken out and never comes twice. Lines and words are merged exactly; where that would ask (two people typing at the same place of a paragraph), a patch decides as in Obsidian, and a patch that finds no place is not taken. Only what neither can decide is asked. A log of every merge (hashes, no text, except the parts of a question) is kept 30 days in `~/.cache/archipelago-conflicts/`. New claims and sections get random ids. With LiveSync:
+Several people can write in one document at the same time when a sync tool carries the file (Self-hosted LiveSync in LiveSync mode). The sync tool merges the versions of the devices; the open view merges only what was typed since its last write into the file that changed, the way Obsidian's editor does it, so text from elsewhere is never taken out and never comes twice. Lines and words are merged exactly; where that would ask (two people typing at the same place of a paragraph), a patch decides as in Obsidian, and a patch that finds no place is not taken. Only what neither can decide is asked. A log of every merge and every write (hashes, no text, except the parts of a question; with the plugin version and the computer) is kept 30 days in `~/.cache/archipelago-conflicts/`. New claims and sections get random ids. With LiveSync:
 
 - *Always overwrite with a newer file* off, and *Always prompt merge conflicts* off (the defaults): LiveSync merges, and it does not write over a change it has not stored yet.
 - *Batch database updates in LiveSync mode* off.
 - Save delay (Settings › Archipelago) 2 s or more. Versions that come faster than they reach the other devices make LiveSync merge over an older one and ask.
-- Everyone on the same LiveSync version (1.0.42 or newer).
+- Everyone on the same LiveSync version (1.0.42 or newer), and on the same Archipelago version, on every device that has the document open (a backup computer too). Builds that read the file differently each write their own form of it, and LiveSync's line merge of those versions can put text twice.
+- Only Markdown documents are merged by LiveSync. For any other file (a legacy `.apg`) it keeps the newer version and drops the other without asking.
 
 ## Limitations
 

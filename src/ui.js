@@ -281,6 +281,9 @@ async function save() {
       if (written !== null && result === written) {
         const before = knownDisk;
         knownDisk = written;
+        // every write in the log (its hash), so that a version in a backup can be told to come from this computer; `reading`: it only
+        // stores how this version reads the file, nothing was typed
+        if (host.log) try { host.log({ kind: 'write', hash: logHash(written), lines: logLines(written), reading: written === readAs }); } catch { /* never breaks a save */ }
         readAs = null;
         // an image this document no longer uses goes to the trash, with a copy kept here for undo
         if (host.tidyFigures) host.tidyFigures(before, written).then(gone => { for (const g of gone) if (g.data) graveyard.set(g.path, g.data); }).catch(() => {});
@@ -352,9 +355,10 @@ function mergeFromDisk(disk) {
   if (disk === ours) { logMerge('same', v); return; }
   if (ours === saved || ours === readAs) {
     // Nothing of ours that the file lacks: take the file as it is.
-    logMerge('adopt', v);
     adopt(disk);
     readAs = currentText();
+    // the file as this version reads it is not the file: another version of the plugin (or another editor) wrote it
+    logMerge('adopt', v, readAs === disk ? undefined : { readsOther: true });
     undoStack = []; redoStack = [];
     setStatus('Updated from the file');
     requestRender();
@@ -3050,10 +3054,22 @@ function setHighlight(id) {
   if (id) { const r = shadow.querySelector(`.prow[data-id="${id}"], .prow[data-ids~="${id}"]`); if (r) r.classList.add('highlight'); }
 }
 
+/** The element of Prose to keep in place over a redraw: the field with the focus when it is in view, else the first field in view. */
+function proseAnchor(sc) {
+  const box = sc.getBoundingClientRect(), seen = el => { const r = el.getBoundingClientRect(); return r.bottom > box.top && r.top < box.bottom; };
+  const a = shadow.activeElement;
+  let el = a && a.dataset && a.dataset.key && sc.contains(a) && seen(a) ? a : null;
+  if (!el) for (const x of sc.querySelectorAll('[data-key]')) { if (x.getBoundingClientRect().bottom > box.top) { el = x; break; } }
+  return el ? { key: el.dataset.key, off: el.getBoundingClientRect().top - box.top } : null;
+}
+
 function renderProse(main) {
   mapEl = null;
   let sc = shadow.getElementById('prose');
   const fresh = !sc, top = sc ? sc.scrollTop : 0;
+  // What is at the top of the view (or the field being typed in) stays where it is on the screen, whatever changed above it
+  // (a merge with changes made elsewhere): its key and its distance from the top of the view.
+  const anchor = fresh ? null : proseAnchor(sc);
   if (fresh) {
     sc = h('div', { id: 'prose', class: S.fade ? 'fade' : '' });
     // Whatever was touched last decides where the Map centers.
@@ -3182,8 +3198,11 @@ function renderProse(main) {
   inner.append(h('div', { class: 'padd sec' }, h('button', { title: 'Add a section', onclick: addProseSection }, '+ Add section')));
   sc.replaceChildren(h('div', { class: 'sheet' }, inner));
   autosizeAll();
-  if (!fresh) sc.scrollTop = top;
-  else if (S.lastSection) {
+  if (!fresh) {
+    sc.scrollTop = top;
+    const el = anchor && sc.querySelector(`[data-key="${CSS.escape(anchor.key)}"]`);
+    if (el) sc.scrollTop += el.getBoundingClientRect().top - sc.getBoundingClientRect().top - anchor.off;
+  } else if (S.lastSection) {
     const el = sc.querySelector(`.sechead[data-id="${S.lastSection}"]`);
     if (el) el.scrollIntoView({ block: 'start' });
   }

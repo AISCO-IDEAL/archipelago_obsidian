@@ -1047,7 +1047,8 @@ module.exports = class ArchipelagoPlugin extends Plugin {
   }
 
   /** The merge log: one line per event of a document's merge with the file, outside the vault (per computer), one file a day,
-   *  kept 30 days. It holds hashes and line counts, and for a conflict its parts cut to 300 characters. */
+   *  kept 30 days. It holds hashes and line counts, and for a conflict its parts cut to 300 characters; every write of ours too
+   *  (its hash), so that a version in a backup can be traced to the computer that wrote it. */
   conflictsDir() { return require('path').join(require('os').homedir(), '.cache', 'archipelago-conflicts'); }
   logMerge(file, entry) {
     try {
@@ -1056,8 +1057,20 @@ module.exports = class ArchipelagoPlugin extends Plugin {
       fs.mkdirSync(dir, { recursive: true });
       const day = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
       fs.writeFileSync(path.join(dir, 'doc.txt'), file.path);
-      fs.appendFileSync(path.join(dir, day + '.jsonl'), JSON.stringify(Object.assign({ t: now.toISOString() }, entry)) + '\n');
+      // which build on which computer: devices on different versions read the file differently, and the logs of several computers
+      // are read side by side
+      fs.appendFileSync(path.join(dir, day + '.jsonl'), JSON.stringify(Object.assign({ t: now.toISOString(), v: this.manifest.version, device: this.deviceId(), host: require('os').hostname() }, entry)) + '\n');
     } catch { /* the log must never break the merge */ }
+  }
+  /** A name for this computer that stays (the host name changes with the network on some): made once, kept in Obsidian's local
+   *  storage, which no sync carries. */
+  deviceId() {
+    if (this._device) return this._device;
+    try {
+      let id = window.localStorage.getItem('archipelago-device');
+      if (!id) { id = Math.random().toString(36).slice(2, 8); window.localStorage.setItem('archipelago-device', id); }
+      return (this._device = id);
+    } catch { return '?'; }
   }
   pruneLogs() {
     try {

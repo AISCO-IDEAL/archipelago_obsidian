@@ -186,6 +186,43 @@ console.log('three people, three sections: nothing comes twice, nothing removed 
   ok(!m2.lost && m2.text === doc(A2, 'Ours. More text!'), 'a line removed elsewhere stays removed', m2.text);
 }
 
+console.log('a file written by a device that never saw our last writes (Merge.staleBase)');
+{
+  const P = (k, w) => `<!-- claim: ${k} | id=${k} -->\nParagraph ${k} says ${w} about the shape and its constraints.`;
+  const doc = ps => '<!-- archipelago v1 -->\n# A\n<!-- island: id=s1 x=0 y=0 -->\n' + ps.join('\n\n') + '\n';
+  const v0 = doc([P('c1', 'one'), P('c2', 'two'), P('c3', 'three')]);
+  // we write twice: c4 added, then c2 changed
+  const w1 = doc([P('c1', 'one'), P('c2', 'two'), P('c3', 'three'), P('c4', 'four')]);
+  const w2 = doc([P('c1', 'one'), P('c2', 'two, mine'), P('c3', 'three'), P('c4', 'four')]);
+  const writes = [{ before: v0, own: Merge.own(v0, w1) }, { before: w1, own: Merge.own(w1, w2) }];
+  ok(writes[0].own.length === 1 && writes[1].own.length === 1, 'a write brings the pieces of text it put in', writes.map(w => w.own));
+  // the usual case: their file grew from our last write
+  const grown = w2.replace('three about', 'three, theirs, about');
+  ok(Merge.staleBase(writes, w2, grown) === null, 'a file that grew from our last write has seen everything');
+  // 11:29 on 3.12.: a device that never saw both writes writes its own version
+  const stale = v0.replace('three about', 'three, theirs, about');
+  const sb = Merge.staleBase(writes, w2, stale);
+  ok(sb && sb.base === v0 && sb.missing === 2, 'a file that saw none of them: the merge starts from before the first', sb && { missing: sb.missing, base: sb.base === v0 });
+  const r = Merge.reconcile(sb.base, w2, stale);
+  ok(r.how !== 'asked' && r.text.includes('four about') && r.text.includes('two, mine') && r.text.includes('three, theirs'), 'and both sides are kept', r);
+  ok(!Merge.reconcile(w2, w2, stale).text?.includes('four about'), '(merging over our last write, as before, would drop ours)');
+  // it saw the first write only
+  const half = w1.replace('three about', 'three, theirs, about');
+  const sb2 = Merge.staleBase(writes, w2, half);
+  ok(sb2 && sb2.base === w1 && sb2.missing === 1, 'a file that saw the first write only: from the second', sb2 && sb2.missing);
+  // a paragraph of ours that they deleted after seeing it stays deleted
+  const deleted = w2.replace('\n\n' + P('c4', 'four'), '');
+  ok(Merge.staleBase(writes, w2, deleted) === null, 'a paragraph of ours deleted by someone who saw it (they hold our later write) stays deleted');
+  // a paragraph of ours changed since by us is not missing
+  ok(Merge.staleBase(writes, w2.replace('four about', 'four, typed on, about'), stale).missing === 1, 'only what we still hold counts');
+  // a write that only stored how this version reads the file protects nothing
+  ok(Merge.staleBase([{ before: v0, own: [] }], w1, v0) === null, 'writes of the reading alone are not ours');
+  ok(Merge.staleBase([], w2, stale) === null, 'nothing written: nothing to protect');
+  // they saw our write and typed on in the same paragraph: seen, nothing to keep
+  const typedIn = w2.replace('Paragraph c4 says four', 'Paragraph c4, as they put it, says four');
+  ok(Merge.staleBase(writes, w2, typedIn) === null, 'someone typing on in the paragraph we just wrote has seen it', Merge.staleBase(writes, w2, typedIn));
+}
+
 console.log('different words of one line');
 {
   const o = ['a b c d e'], a = ['A b c d e'], b = ['a b c d E'];
